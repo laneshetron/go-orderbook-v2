@@ -5,6 +5,7 @@ A price-time priority limit order book in Go, using a heap of price levels with 
 - Prices are integer ticks (`Price`, int64) and quantities are `Qty` (int64), so matching is exact.
 - Venue rules (`MinPrice`, `MaxPrice`, `TickSize`) are checked when an order arrives.
 - Every call validates its input before changing anything: a call that returns an error leaves the book unchanged.
+- A price level's total quantity is capped at `MaxQty` (int64 max); an order or amendment whose remainder would exceed it is rejected with `ErrQuantityOverflow` before anything changes.
 - Order IDs are caller-assigned and unique across both sides of the book.
 - Trades execute at the resting (maker) order's price.
 

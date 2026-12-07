@@ -2,6 +2,7 @@ package orderbook
 
 import (
 	"fmt"
+	"math/big"
 	"sort"
 )
 
@@ -21,6 +22,26 @@ type refOrder struct {
 }
 
 func newRefBook(cfg Config) *refBook { return &refBook{cfg: cfg} }
+
+func (r *refBook) clone() *refBook {
+	c := *r
+	c.orders = append([]refOrder(nil), r.orders...)
+	return &c
+}
+
+// fits reports whether adding qty to the resting total at (side, price),
+// excluding order skip if non-nil, stays within MaxQty. It sums with math/big rather
+// than reasoning about crossing, so it checks OrderBook's shortcut
+// independently.
+func (r *refBook) fits(side Side, price Price, qty Qty, skip *OrderID) bool {
+	total := big.NewInt(int64(qty))
+	for _, o := range r.orders {
+		if o.Side == side && o.Price == price && (skip == nil || o.ID != *skip) {
+			total.Add(total, big.NewInt(int64(o.Qty)))
+		}
+	}
+	return total.Cmp(big.NewInt(int64(MaxQty))) <= 0
+}
 
 func (r *refBook) find(id OrderID) int {
 	for i := range r.orders {
@@ -105,7 +126,13 @@ func (r *refBook) Insert(id OrderID, side Side, price Price, qty Qty) ([]Trade, 
 	if r.find(id) >= 0 {
 		return nil, ErrDuplicateOrder
 	}
-	trades, rem := r.match(id, side, price, qty)
+	// Run the command on a copy and keep it only if the remainder fits.
+	trial := r.clone()
+	trades, rem := trial.match(id, side, price, qty)
+	if rem > 0 && !trial.fits(side, price, rem, nil) {
+		return nil, ErrQuantityOverflow
+	}
+	*r = *trial
 	if rem > 0 {
 		r.rest(id, side, price, rem)
 	}
@@ -125,6 +152,9 @@ func (r *refBook) Amend(id OrderID, price Price, qty Qty) ([]Trade, error) {
 	}
 	o := &r.orders[i]
 	if price == o.Price {
+		if !r.fits(o.Side, price, qty, &id) {
+			return nil, ErrQuantityOverflow
+		}
 		if qty > o.Qty {
 			r.seq++
 			o.seq = r.seq
@@ -133,8 +163,13 @@ func (r *refBook) Amend(id OrderID, price Price, qty Qty) ([]Trade, error) {
 		return nil, nil
 	}
 	side := o.Side
-	r.orders = append(r.orders[:i], r.orders[i+1:]...)
-	trades, rem := r.match(id, side, price, qty)
+	trial := r.clone()
+	trial.orders = append(trial.orders[:i], trial.orders[i+1:]...)
+	trades, rem := trial.match(id, side, price, qty)
+	if rem > 0 && !trial.fits(side, price, rem, nil) {
+		return nil, ErrQuantityOverflow
+	}
+	*r = *trial
 	if rem > 0 {
 		r.rest(id, side, price, rem)
 	}

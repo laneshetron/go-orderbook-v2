@@ -444,3 +444,92 @@ func BenchmarkDepth10(b *testing.B) {
 		ob.Depth(BID, 10)
 	}
 }
+
+func TestLevelQuantityOverflow(t *testing.T) {
+	expectOverflow := func(t *testing.T, ob *OrderBook, do func() ([]Trade, error)) {
+		t.Helper()
+		before := snapshot(ob.Orders)
+		tr, err := do()
+		if !errors.Is(err, ErrQuantityOverflow) {
+			t.Fatalf("err %v, want ErrQuantityOverflow", err)
+		}
+		if tr != nil {
+			t.Fatalf("rejected command traded: %v", tr)
+		}
+		if after := snapshot(ob.Orders); after != before {
+			t.Fatalf("rejected command changed the book:\n before %s\n after  %s", before, after)
+		}
+		check(t, ob)
+	}
+
+	t.Run("insert into full level", func(t *testing.T) {
+		ob := newBook(t)
+		mustInsert(t, ob, 1, BID, 50, MaxQty)
+		expectOverflow(t, ob, func() ([]Trade, error) { return ob.Insert(2, BID, 50, 1) })
+		// Exactly filling the level is allowed.
+		ob2 := newBook(t)
+		mustInsert(t, ob2, 1, BID, 50, MaxQty-1)
+		mustInsert(t, ob2, 2, BID, 50, 1)
+		if l, _ := ob2.BestBid(); l.Qty != MaxQty {
+			t.Fatalf("level qty %d", l.Qty)
+		}
+	})
+	t.Run("crossing order that rests a remainder is never rejected", func(t *testing.T) {
+		ob := newBook(t)
+		mustInsert(t, ob, 1, ASK, 50, 5)
+		mustInsert(t, ob, 2, BID, 49, MaxQty)
+		tr := mustInsert(t, ob, 3, BID, 50, MaxQty)
+		if len(tr) != 1 || tr[0].Qty != 5 {
+			t.Fatalf("trades %v", tr)
+		}
+		if o, _ := ob.Get(3); o.Qty != MaxQty-5 || o.Price != 50 {
+			t.Fatalf("remainder %+v", o)
+		}
+	})
+	t.Run("same-price increase", func(t *testing.T) {
+		ob := newBook(t)
+		mustInsert(t, ob, 1, BID, 50, MaxQty-10)
+		mustInsert(t, ob, 2, BID, 50, 5)
+		if _, err := ob.Amend(2, 50, 10); err != nil {
+			t.Fatal(err)
+		}
+		check(t, ob)
+		expectOverflow(t, ob, func() ([]Trade, error) { return ob.Amend(2, 50, 11) })
+	})
+	t.Run("price-change amend", func(t *testing.T) {
+		ob := newBook(t)
+		mustInsert(t, ob, 1, BID, 50, MaxQty)
+		mustInsert(t, ob, 2, BID, 49, 3)
+		expectOverflow(t, ob, func() ([]Trade, error) { return ob.Amend(2, 50, 1) })
+		if o, _ := ob.Get(2); o.Price != 49 || o.Qty != 3 {
+			t.Fatalf("order 2 changed: %+v", o)
+		}
+	})
+	t.Run("price-change amend that trades first", func(t *testing.T) {
+		ob := newBook(t)
+		mustInsert(t, ob, 1, ASK, 52, 4)
+		mustInsert(t, ob, 2, BID, 50, MaxQty)
+		mustInsert(t, ob, 3, BID, 49, MaxQty)
+		// Crosses the ask, so it can only rest at 52, where no bid level exists.
+		tr, err := ob.Amend(3, 52, MaxQty)
+		if err != nil || len(tr) != 1 {
+			t.Fatalf("trades %v, err %v", tr, err)
+		}
+		check(t, ob)
+	})
+}
+
+func TestCheckInvariantsDetectsLevelOverflow(t *testing.T) {
+	ob := newBook(t)
+	mustInsert(t, ob, 1, BID, 50, MaxQty)
+	mustInsert(t, ob, 2, BID, 50-1, 1)
+	// Corrupt the book directly: move order 2 into order 1's level.
+	e := ob.orders[2]
+	o := e.Value.(*order)
+	ob.bids.remove(e)
+	o.price = 50
+	ob.orders[2] = ob.bids.add(o) // wraps the cached total
+	if err := ob.CheckInvariants(); err == nil {
+		t.Fatal("overflowed level not detected")
+	}
+}

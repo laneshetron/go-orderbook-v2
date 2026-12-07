@@ -14,6 +14,7 @@ import (
 	"container/list"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 )
 
@@ -22,6 +23,10 @@ type Price int64
 
 // Qty is an order or trade quantity.
 type Qty int64
+
+// MaxQty is the largest quantity a single order or a whole price level can
+// hold.
+const MaxQty = Qty(math.MaxInt64)
 
 // OrderID is a caller-assigned order identifier. It must be unique among the
 // orders resting in the book on either side.
@@ -62,6 +67,7 @@ var (
 	ErrInvalidQuantity  = errors.New("orderbook: quantity must be positive")
 	ErrPriceOutOfBounds = errors.New("orderbook: price outside venue bounds")
 	ErrPriceNotOnTick   = errors.New("orderbook: price not a multiple of the tick size")
+	ErrQuantityOverflow = errors.New("orderbook: price level quantity would exceed MaxQty")
 )
 
 // Config holds venue price rules. Prices must lie in [MinPrice, MaxPrice] and
@@ -260,6 +266,35 @@ func crosses(taker Side, limit, resting Price) bool {
 	return limit <= resting
 }
 
+func (ob *OrderBook) wouldCross(side Side, price Price) bool {
+	lv := ob.book(side.opposite()).best()
+	return lv != nil && crosses(side, price, lv.price)
+}
+
+// checkCapacity rejects a command whose resting remainder could push the
+// total of its price level past MaxQty. replaced is quantity already in that
+// level that the command removes (an amended order's old quantity).
+//
+// Only a non-crossing order can join an existing level. An order that
+// crosses on arrival can only rest at a price where its own side has no
+// level, since the book is never crossed (every resting bid is below the
+// best ask, which a crossing bid's limit is at or above), and a new level's
+// total is at most one order's quantity. So the check is exact: it rejects
+// nothing that would fit.
+func (ob *OrderBook) checkCapacity(side Side, price Price, qty, replaced Qty) error {
+	if ob.wouldCross(side, price) {
+		return nil
+	}
+	lv, ok := ob.book(side).levels[price]
+	if !ok {
+		return nil
+	}
+	if lv.qty-replaced > MaxQty-qty {
+		return fmt.Errorf("%w: level %v %d holds %d, adding %d", ErrQuantityOverflow, side, price, lv.qty-replaced, qty)
+	}
+	return nil
+}
+
 // match executes an incoming order against the opposite side and returns the
 // trades and the unfilled remainder. Inputs must already be validated; match
 // cannot fail.
@@ -310,6 +345,9 @@ func (ob *OrderBook) Insert(id OrderID, side Side, price Price, qty Qty) ([]Trad
 	if _, ok := ob.orders[id]; ok {
 		return nil, fmt.Errorf("%w: %d", ErrDuplicateOrder, id)
 	}
+	if err := ob.checkCapacity(side, price, qty, 0); err != nil {
+		return nil, err
+	}
 
 	trades, rem := ob.match(id, side, price, qty)
 	if rem > 0 {
@@ -320,6 +358,9 @@ func (ob *OrderBook) Insert(id OrderID, side Side, price Price, qty Qty) ([]Trad
 
 // Amend changes a resting order's price and/or remaining quantity. qty is the
 // new open quantity, not a delta; to remove an order use Cancel.
+//
+// Insert and Amend reject with ErrQuantityOverflow, before any change, a
+// command whose remainder would push its price level's total past MaxQty.
 //
 // Priority rules:
 //   - same price and quantity: no-op, priority kept, no trades;
@@ -350,12 +391,18 @@ func (ob *OrderBook) Amend(id OrderID, price Price, qty Qty) ([]Trade, error) {
 		return nil, nil
 	case price == o.price:
 		// A resting price cannot cross, so no matching is needed.
+		if err := ob.checkCapacity(o.side, price, qty, o.qty); err != nil {
+			return nil, err
+		}
 		sb.remove(e)
 		o.qty = qty
 		ob.orders[id] = sb.add(o)
 		return nil, nil
 	}
 
+	if err := ob.checkCapacity(o.side, price, qty, 0); err != nil {
+		return nil, err
+	}
 	sb.remove(e)
 	delete(ob.orders, id)
 	trades, rem := ob.match(id, o.side, price, qty)
@@ -482,6 +529,9 @@ func (ob *OrderBook) CheckInvariants() error {
 				}
 				if o.side != s || o.price != lv.price {
 					return fmt.Errorf("order %d (%v @ %d) filed under %v @ %d", o.id, o.side, o.price, s, lv.price)
+				}
+				if o.qty > MaxQty-total {
+					return fmt.Errorf("%v: level %d total exceeds MaxQty", s, lv.price)
 				}
 				if ob.orders[o.id] != e {
 					return fmt.Errorf("order %d missing from or stale in ID index", o.id)

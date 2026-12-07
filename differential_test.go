@@ -66,7 +66,8 @@ func applyRef(r *refBook, o op) result {
 	}
 }
 
-var sentinels = []error{ErrDuplicateOrder, ErrUnknownOrder, ErrInvalidSide, ErrInvalidQuantity, ErrPriceOutOfBounds, ErrPriceNotOnTick}
+var sentinels = []error{ErrDuplicateOrder, ErrUnknownOrder, ErrInvalidSide, ErrInvalidQuantity, ErrPriceOutOfBounds,
+	ErrPriceNotOnTick, ErrQuantityOverflow}
 
 func errKind(err error) error {
 	if err == nil {
@@ -160,6 +161,41 @@ func TestDifferentialRandom(t *testing.T) {
 	}
 }
 
+// boundaryQtys sit at and around the int64 limit, where level totals and
+// running sums can overflow.
+var boundaryQtys = []Qty{1, 2, MaxQty / 2, MaxQty/2 + 1, MaxQty - 2, MaxQty - 1, MaxQty}
+
+// boundaryOps is randomOps with every quantity drawn from boundaryQtys.
+func boundaryOps(rng *rand.Rand, n int) []op {
+	ops := randomOps(rng, n)
+	for i := range ops {
+		ops[i].qty = boundaryQtys[rng.Intn(len(boundaryQtys))]
+	}
+	return ops
+}
+
+func TestDifferentialBoundaryQuantities(t *testing.T) {
+	seeds := 200
+	if testing.Short() {
+		seeds = 20
+	}
+	for seed := 0; seed < seeds; seed++ {
+		seed := seed
+		t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) {
+			runDifferential(t, boundaryOps(rand.New(rand.NewSource(int64(seed))), 300))
+		})
+	}
+}
+
+// fuzzQty maps a byte to a quantity: small signed values, plus the top of the
+// byte range mapped onto boundaryQtys so the fuzzer reaches the int64 limit.
+func fuzzQty(b byte) Qty {
+	if int(b) >= 0x80-len(boundaryQtys) && b < 0x80 {
+		return boundaryQtys[0x7f-b]
+	}
+	return Qty(int8(b))
+}
+
 // decodeOps turns arbitrary fuzz bytes into commands, five bytes per op.
 func decodeOps(data []byte) []op {
 	var ops []op
@@ -171,7 +207,7 @@ func decodeOps(data []byte) []op {
 			id:    OrderID(b[1] % 64),
 			side:  Side(b[2] % 3), // 2 is invalid
 			price: Price(int8(b[3])),
-			qty:   Qty(int8(b[4])),
+			qty:   fuzzQty(b[4]),
 		})
 	}
 	return ops
@@ -181,6 +217,7 @@ func FuzzDifferential(f *testing.F) {
 	f.Add([]byte{0, 1, 0, 10, 5, 0, 2, 1, 12, 3, 1, 1, 0, 8, 4, 2, 1, 0, 0, 0})
 	f.Add([]byte{0, 1, 1, 20, 9, 0, 2, 1, 20, 9, 0, 3, 0, 20, 30, 1, 1, 0, 20, 4})
 	f.Add([]byte{0, 1, 0, 3, 5, 0, 1, 1, 4, 5, 1, 1, 0, 0x80, 0, 2, 9, 0, 0, 0})
+	f.Add([]byte{0, 1, 1, 20, 0x7f, 0, 2, 1, 20, 0x7e, 0, 3, 0, 20, 0x7f, 1, 2, 0, 20, 0x7d})
 	f.Fuzz(func(t *testing.T, data []byte) {
 		runDifferential(t, decodeOps(data))
 	})
