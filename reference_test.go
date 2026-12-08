@@ -9,7 +9,8 @@ import (
 // refBook is a deliberately simple reference implementation used for
 // differential testing: a flat slice scanned linearly, with an explicit time
 // sequence number for priority. It shares no code with OrderBook beyond the
-// public types and error values.
+// public types and error values. Fill-or-kill is checked by running the match
+// on a copy of the book, rather than by a separate preflight.
 type refBook struct {
 	cfg    Config
 	orders []refOrder
@@ -29,18 +30,30 @@ func (r *refBook) clone() *refBook {
 	return &c
 }
 
-// fits reports whether adding qty to the resting total at (side, price),
-// excluding order skip if non-nil, stays within MaxQty. It sums with math/big rather
-// than reasoning about crossing, so it checks OrderBook's shortcut
-// independently.
-func (r *refBook) fits(side Side, price Price, qty Qty, skip *OrderID) bool {
-	total := big.NewInt(int64(qty))
+// levelFits reports whether the resting total at (side, price), excluding
+// order skip if non-nil, plus extra stays within MaxQty. It sums with
+// math/big rather than reasoning about crossing, so it checks OrderBook's
+// shortcut independently.
+func (r *refBook) levelFits(side Side, price Price, extra Qty, skip *OrderID) bool {
+	total := big.NewInt(int64(extra))
 	for _, o := range r.orders {
 		if o.Side == side && o.Price == price && (skip == nil || o.ID != *skip) {
 			total.Add(total, big.NewInt(int64(o.Qty)))
 		}
 	}
 	return total.Cmp(big.NewInt(int64(MaxQty))) <= 0
+}
+
+// tryExecute runs the order on a copy of the book and keeps the copy only if
+// any resting remainder fits in its level.
+func (r *refBook) tryExecute(o Order) (Result, error) {
+	trial := r.clone()
+	res := trial.execute(o)
+	if res.Rested > 0 && !trial.levelFits(o.Side, o.Price, 0, nil) {
+		return Result{}, ErrQuantityOverflow
+	}
+	*r = *trial
+	return res, nil
 }
 
 func (r *refBook) find(id OrderID) int {
@@ -83,16 +96,34 @@ func (r *refBook) bestIndex(s Side) int {
 	return best
 }
 
-func (r *refBook) match(id OrderID, side Side, price Price, qty Qty) ([]Trade, Qty) {
-	var trades []Trade
+func refCrosses(side Side, limit, resting Price) bool {
+	if side == BID {
+		return limit >= resting
+	}
+	return limit <= resting
+}
+
+func (r *refBook) delete(i int) { r.orders = append(r.orders[:i], r.orders[i+1:]...) }
+
+// match returns the remainder and whether self-trade prevention stopped it.
+func (r *refBook) match(res *Result, o Order) (Qty, bool) {
+	qty := o.Qty
 	for qty > 0 {
-		i := r.bestIndex(side.opposite())
-		if i < 0 {
+		i := r.bestIndex(o.Side.opposite())
+		if i < 0 || !refCrosses(o.Side, o.Price, r.orders[i].Price) {
 			break
 		}
 		m := &r.orders[i]
-		if (side == BID && price < m.Price) || (side == ASK && price > m.Price) {
-			break
+		if r.cfg.SelfTrade != STPNone && o.Owner != 0 && o.Owner == m.Owner {
+			cancelMaker := r.cfg.SelfTrade == STPCancelResting || r.cfg.SelfTrade == STPCancelBoth
+			if cancelMaker {
+				res.CancelledMakers = append(res.CancelledMakers, m.Order)
+				r.delete(i)
+			}
+			if r.cfg.SelfTrade != STPCancelResting {
+				return qty, true
+			}
+			continue
 		}
 		fill := m.Qty
 		if qty < fill {
@@ -100,80 +131,105 @@ func (r *refBook) match(id OrderID, side Side, price Price, qty Qty) ([]Trade, Q
 		}
 		m.Qty -= fill
 		qty -= fill
-		trades = append(trades, Trade{TakerID: id, MakerID: m.ID, TakerSide: side, Price: m.Price, Qty: fill})
+		res.Trades = append(res.Trades, Trade{
+			TakerID: o.ID, MakerID: m.ID, TakerOwner: o.Owner, MakerOwner: m.Owner,
+			TakerSide: o.Side, Price: m.Price, Qty: fill, MakerRemaining: m.Qty,
+		})
 		if m.Qty == 0 {
-			r.orders = append(r.orders[:i], r.orders[i+1:]...)
+			r.delete(i)
 		}
 	}
-	return trades, qty
+	return qty, false
 }
 
-func (r *refBook) rest(id OrderID, side Side, price Price, qty Qty) {
-	r.seq++
-	r.orders = append(r.orders, refOrder{Order{ID: id, Side: side, Price: price, Qty: qty}, r.seq})
+func (r *refBook) execute(o Order) Result {
+	if o.TIF == FOK {
+		trial := r.clone()
+		var res Result
+		if rem, stopped := trial.match(&res, o); rem > 0 || stopped {
+			return Result{Cancelled: o.Qty}
+		}
+		*r = *trial
+		return res
+	}
+	var res Result
+	rem, stopped := r.match(&res, o)
+	switch {
+	case rem == 0:
+	case stopped || o.TIF == IOC:
+		res.Cancelled = rem
+	default:
+		r.seq++
+		o.Qty = rem
+		r.orders = append(r.orders, refOrder{o, r.seq})
+		res.Rested = rem
+	}
+	return res
 }
 
-func (r *refBook) Insert(id OrderID, side Side, price Price, qty Qty) ([]Trade, error) {
-	if side != ASK && side != BID {
-		return nil, ErrInvalidSide
-	}
-	if err := r.validPrice(price); err != nil {
-		return nil, err
-	}
-	if qty <= 0 {
-		return nil, ErrInvalidQuantity
-	}
-	if r.find(id) >= 0 {
-		return nil, ErrDuplicateOrder
-	}
-	// Run the command on a copy and keep it only if the remainder fits.
-	trial := r.clone()
-	trades, rem := trial.match(id, side, price, qty)
-	if rem > 0 && !trial.fits(side, price, rem, nil) {
-		return nil, ErrQuantityOverflow
-	}
-	*r = *trial
-	if rem > 0 {
-		r.rest(id, side, price, rem)
-	}
-	return trades, nil
+func (r *refBook) wouldCross(side Side, price Price) bool {
+	i := r.bestIndex(side.opposite())
+	return i >= 0 && refCrosses(side, price, r.orders[i].Price)
 }
 
-func (r *refBook) Amend(id OrderID, price Price, qty Qty) ([]Trade, error) {
+func (r *refBook) Submit(q Request) (Result, error) {
+	if q.Side != ASK && q.Side != BID {
+		return Result{}, ErrInvalidSide
+	}
+	if q.TIF > PostOnly {
+		return Result{}, ErrInvalidTimeInForce
+	}
+	if err := r.validPrice(q.Price); err != nil {
+		return Result{}, err
+	}
+	if q.Qty <= 0 {
+		return Result{}, ErrInvalidQuantity
+	}
+	if r.find(q.ID) >= 0 {
+		return Result{}, ErrDuplicateOrder
+	}
+	if q.TIF == PostOnly && r.wouldCross(q.Side, q.Price) {
+		return Result{}, ErrWouldCross
+	}
+	return r.tryExecute(Order{ID: q.ID, Owner: q.Owner, Side: q.Side, Price: q.Price, Qty: q.Qty, TIF: q.TIF})
+}
+
+func (r *refBook) Amend(id OrderID, price Price, qty Qty) (Result, error) {
 	i := r.find(id)
 	if i < 0 {
-		return nil, ErrUnknownOrder
+		return Result{}, ErrUnknownOrder
 	}
 	if err := r.validPrice(price); err != nil {
-		return nil, err
+		return Result{}, err
 	}
 	if qty <= 0 {
-		return nil, ErrInvalidQuantity
+		return Result{}, ErrInvalidQuantity
 	}
 	o := &r.orders[i]
 	if price == o.Price {
-		if !r.fits(o.Side, price, qty, &id) {
-			return nil, ErrQuantityOverflow
+		if !r.levelFits(o.Side, price, qty, &id) {
+			return Result{}, ErrQuantityOverflow
 		}
 		if qty > o.Qty {
 			r.seq++
 			o.seq = r.seq
 		}
 		o.Qty = qty
-		return nil, nil
+		return Result{Rested: qty}, nil
 	}
-	side := o.Side
+	if o.TIF == PostOnly && r.wouldCross(o.Side, price) {
+		return Result{}, ErrWouldCross
+	}
+	next := o.Order
+	next.Price, next.Qty = price, qty
 	trial := r.clone()
-	trial.orders = append(trial.orders[:i], trial.orders[i+1:]...)
-	trades, rem := trial.match(id, side, price, qty)
-	if rem > 0 && !trial.fits(side, price, rem, nil) {
-		return nil, ErrQuantityOverflow
+	trial.delete(i)
+	res, err := trial.tryExecute(next)
+	if err != nil {
+		return Result{}, err
 	}
 	*r = *trial
-	if rem > 0 {
-		r.rest(id, side, price, rem)
-	}
-	return trades, nil
+	return res, nil
 }
 
 func (r *refBook) Cancel(id OrderID) error {
@@ -181,7 +237,7 @@ func (r *refBook) Cancel(id OrderID) error {
 	if i < 0 {
 		return ErrUnknownOrder
 	}
-	r.orders = append(r.orders[:i], r.orders[i+1:]...)
+	r.delete(i)
 	return nil
 }
 
