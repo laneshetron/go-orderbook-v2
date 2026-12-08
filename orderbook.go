@@ -1,389 +1,38 @@
+// Package orderbook implements a price-time priority limit order book.
+//
+// Prices are integer ticks and quantities are int64, so matching is exact and
+// deterministic. Each side keeps a heap of price levels with a FIFO queue per
+// level, and a single ID index spans both sides.
+//
+// Every mutating call validates its input before changing any state: a call
+// that returns an error leaves the book exactly as it was. Trades always
+// execute at the resting (maker) order's price.
 package orderbook
 
 import (
 	"container/heap"
 	"container/list"
 	"errors"
+	"fmt"
+	"math"
+	"sort"
 )
 
-// Helpers
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
+// Price is a price in integer ticks.
+type Price int64
 
-func max(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}
+// Qty is an order or trade quantity.
+type Qty int64
 
-//
+// MaxQty is the largest quantity a single order or a whole price level can
+// hold.
+const MaxQty = Qty(math.MaxInt64)
 
-type Item interface {
-	Peek() *Order
-}
+// OrderID is a caller-assigned order identifier. It must be unique among the
+// orders resting in the book on either side.
+type OrderID uint64
 
-type Book interface {
-	Item
-	Side() Side
-	Push(*Order) error
-	Pop() *Order
-	PopLevel() *Node
-	Get(int) (*list.Element, bool)
-	GetLevel(float32) (*Node, bool)
-	Remove(int) error
-	RemoveLevel(float32)
-	Len() int
-}
-
-type Node struct {
-	Level *list.List
-	Item
-	Key   float32
-	index int
-}
-
-func (n *Node) Peek() *Order {
-	i := n.Level.Front()
-	if i != nil {
-		return i.Value.(*Order)
-	}
-	return nil
-}
-
-// Volume returns the cumulative volume for all orders at a price level.
-// This is O(m) for m orders at the given price level.
-func (n *Node) Volume() int {
-	e := n.Level.Front()
-	total := 0
-	for e != nil {
-		total += e.Value.(*Order).Quantity
-		e = e.Next()
-	}
-	return total
-}
-
-func NewNode(price float32) Node {
-	l := list.New()
-	return Node{
-		Level: l,
-		Key:   price,
-	}
-}
-
-type Order struct {
-	Price    float32
-	Quantity int
-	OrderId  int
-}
-
-func (o *Order) Peek() *Order {
-	return o
-}
-
-func NewOrder(orderId int, price float32, quantity int) *Order {
-	return &Order{
-		Price:    price,
-		Quantity: quantity,
-		OrderId:  orderId,
-	}
-}
-
-type BaseHeap []*Node
-type AskOrders struct {
-	BaseHeap
-}
-type BidOrders struct {
-	BaseHeap
-}
-type OrdersMap map[int]*list.Element
-type LevelsMap map[float32]*Node
-
-func (ob AskOrders) Less(i, j int) bool {
-	left := ob.BaseHeap[i].Peek()
-	right := ob.BaseHeap[j].Peek()
-	if left == nil && right == nil {
-		return false
-	} else if left != nil && right == nil {
-		return true
-	} else if left == nil && right != nil {
-		return false
-	}
-	return left.Price < right.Price
-}
-
-func (ob BidOrders) Less(i, j int) bool {
-	left := ob.BaseHeap[i].Peek()
-	right := ob.BaseHeap[j].Peek()
-	if left == nil && right == nil {
-		return false
-	} else if left != nil && right == nil {
-		return true
-	} else if left == nil && right != nil {
-		return false
-	}
-	return left.Price > right.Price
-}
-
-func (h BaseHeap) Len() int { return len(h) }
-
-func (h BaseHeap) Swap(i, j int) {
-	h[i], h[j] = h[j], h[i]
-	h[i].index = i
-	h[j].index = j
-}
-
-func (h *BaseHeap) Push(x interface{}) {
-	*h = append(*h, x.(*Node))
-	(*h)[len(*h)-1].index = len(*h) - 1
-}
-
-func (h *BaseHeap) Pop() interface{} {
-	x := (*h)[len(*h)-1]
-	*h = (*h)[:len(*h)-1]
-	return x
-}
-
-type BidBook struct {
-	Orders BidOrders
-	OrdersMap
-	LevelsMap
-}
-
-func (bb *BidBook) Side() Side {
-	return BID
-}
-
-func (bb *BidBook) Peek() *Order {
-	if bb.Len() > 0 {
-		return bb.Orders.BaseHeap[0].Peek()
-	} else {
-		return nil
-	}
-}
-
-func (bb *BidBook) Len() int {
-	return bb.Orders.Len()
-}
-
-// Push inserts a new Order into the BidBook.
-// This is O(1) if the price level already exists, O(log n) otherwise.
-// Note: Push assumes the matching step has already taken place.
-func (bb *BidBook) Push(o *Order) error {
-	// Return an error if order already exists
-	// (we could perform an update here, but that's what Update is for)
-	if _, ok := bb.Get(o.OrderId); ok {
-		return errors.New("Cannot create: Order already exists.")
-	}
-
-	if _n, ok := bb.LevelsMap[o.Price]; ok {
-		e := _n.Level.PushBack(o)
-		bb.OrdersMap[o.OrderId] = e
-		return nil
-	}
-
-	// Create a new Node if the price level does not yet exist
-	n := NewNode(o.Price)
-	e := n.Level.PushBack(o)
-
-	// Since most insertions in an order book tend to be at the top
-	// of the heap (close to the max bid or min ask), we could further
-	// improve performance by prepending the slice and calling push-down
-	// instead of appending. An implementation of this does not exist
-	// in the stdlib, so we would need to reimplement heap.Push ourselves.
-	heap.Push(&bb.Orders, &n)
-	bb.OrdersMap[o.OrderId] = e
-	bb.LevelsMap[o.Price] = &n
-	return nil
-}
-
-// Pop removes and returns the highest bid from the BidBook.
-func (bb *BidBook) Pop() *Order {
-	if bb.Len() > 0 {
-		o := bb.Orders.BaseHeap[0].Peek()
-		bb.Remove(o.OrderId)
-		return o
-	} else {
-		return nil
-	}
-}
-
-func (bb *BidBook) PopLevel() *Node {
-	if bb.Len() > 0 {
-		n := heap.Pop(&bb.Orders).(*Node)
-		delete(bb.LevelsMap, n.Key)
-		return n
-	}
-	return nil
-}
-
-func (bb *BidBook) Get(key int) (*list.Element, bool) {
-	n, ok := bb.OrdersMap[key]
-	return n, ok
-}
-
-// Remove deletes an orderId from the BidBook.
-// Remove will call RemoveLevel if the deletion results in an empty level.
-// This is O(1) if RemoveLevel is not called, and O(log n) otherwise
-// (but still amortized O(1)).
-func (bb *BidBook) Remove(key int) error {
-	if e, ok := bb.Get(key); ok {
-		if n, ok := bb.GetLevel(e.Value.(*Order).Price); ok {
-			val := n.Level.Remove(e).(*Order)
-			delete(bb.OrdersMap, val.OrderId)
-
-			if n.Level.Len() == 0 {
-				bb.RemoveLevel(val.Price)
-			}
-		}
-		return nil
-	}
-
-	return errors.New("Order does not exist")
-}
-
-func (bb *BidBook) GetLevel(price float32) (*Node, bool) {
-	n, ok := bb.LevelsMap[price]
-	return n, ok
-}
-
-func (bb *BidBook) RemoveLevel(price float32) {
-	if n, ok := bb.GetLevel(price); ok {
-		heap.Remove(&bb.Orders, n.index)
-		delete(bb.LevelsMap, price)
-	}
-}
-
-type AskBook struct {
-	Orders AskOrders
-	OrdersMap
-	LevelsMap
-}
-
-func (ab *AskBook) Side() Side {
-	return ASK
-}
-
-func (ab *AskBook) Peek() *Order {
-	if ab.Len() > 0 {
-		return ab.Orders.BaseHeap[0].Peek()
-	} else {
-		return nil
-	}
-}
-
-func (ab *AskBook) Len() int {
-	return ab.Orders.Len()
-}
-
-// Push inserts a new Order into the AskBook.
-// This is O(1) if the price level already exists, O(log n) otherwise.
-// Note: Push assumes the matching step has already taken place.
-func (ab *AskBook) Push(o *Order) error {
-	// Return an error if order already exists
-	// (we could perform an update here, but that's what Update is for)
-	if _, ok := ab.Get(o.OrderId); ok {
-		return errors.New("Cannot create: Order already exists.")
-	}
-
-	if _n, ok := ab.LevelsMap[o.Price]; ok {
-		e := _n.Level.PushBack(o)
-		ab.OrdersMap[o.OrderId] = e
-		return nil
-	}
-
-	// Create a new Node if the price level does not yet exist
-	n := NewNode(o.Price)
-	e := n.Level.PushBack(o)
-
-	// See the note on BidBook above
-	heap.Push(&ab.Orders, &n)
-	ab.OrdersMap[o.OrderId] = e
-	ab.LevelsMap[o.Price] = &n
-	return nil
-}
-
-// Pop removes and returns the lowest ask from the AskBook.
-func (ab *AskBook) Pop() *Order {
-	if ab.Len() > 0 {
-		o := ab.Orders.BaseHeap[0].Peek()
-		ab.Remove(o.OrderId)
-		return o
-	} else {
-		return nil
-	}
-}
-
-func (ab *AskBook) PopLevel() *Node {
-	if ab.Len() > 0 {
-		n := heap.Pop(&ab.Orders).(*Node)
-		delete(ab.LevelsMap, n.Key)
-		return n
-	}
-	return nil
-}
-
-func (ab *AskBook) Get(key int) (*list.Element, bool) {
-	n, ok := ab.OrdersMap[key]
-	return n, ok
-}
-
-// Remove deletes an orderId from the AskBook.
-// Remove will call RemoveLevel if the deletion results in an empty level.
-// This is O(1) if RemoveLevel is not called, and O(log n) otherwise
-// (but still amortized O(1)).
-func (ab *AskBook) Remove(key int) error {
-	if e, ok := ab.Get(key); ok {
-		if n, ok := ab.GetLevel(e.Value.(*Order).Price); ok {
-			val := n.Level.Remove(e).(*Order)
-			delete(ab.OrdersMap, val.OrderId)
-
-			if n.Level.Len() == 0 {
-				ab.RemoveLevel(val.Price)
-			}
-		}
-		return nil
-	}
-
-	return errors.New("Order does not exist")
-}
-
-func (ab *AskBook) GetLevel(price float32) (*Node, bool) {
-	n, ok := ab.LevelsMap[price]
-	return n, ok
-}
-
-func (ab *AskBook) RemoveLevel(price float32) {
-	if n, ok := ab.GetLevel(price); ok {
-		heap.Remove(&ab.Orders, n.index)
-		delete(ab.LevelsMap, price)
-	}
-}
-
-type OrderBook struct {
-	AskBook
-	BidBook
-}
-
-func (ob *OrderBook) Init() {
-	heap.Init(&ob.AskBook.Orders)
-	heap.Init(&ob.BidBook.Orders)
-	ob.AskBook.OrdersMap = make(OrdersMap)
-	ob.BidBook.OrdersMap = make(OrdersMap)
-	ob.AskBook.LevelsMap = make(LevelsMap)
-	ob.BidBook.LevelsMap = make(LevelsMap)
-}
-
-func NewOrderBook() *OrderBook {
-	ob := OrderBook{}
-	ob.Init()
-	return &ob
-}
-
+// Side is the side of the book an order rests on.
 type Side uint8
 
 const (
@@ -391,106 +40,515 @@ const (
 	BID
 )
 
+func (s Side) valid() bool { return s == ASK || s == BID }
+
+func (s Side) opposite() Side {
+	if s == ASK {
+		return BID
+	}
+	return ASK
+}
+
+func (s Side) String() string {
+	switch s {
+	case ASK:
+		return "ASK"
+	case BID:
+		return "BID"
+	}
+	return fmt.Sprintf("Side(%d)", uint8(s))
+}
+
+var (
+	ErrInvalidConfig    = errors.New("orderbook: invalid config")
+	ErrDuplicateOrder   = errors.New("orderbook: order ID already active")
+	ErrUnknownOrder     = errors.New("orderbook: order does not exist")
+	ErrInvalidSide      = errors.New("orderbook: invalid side")
+	ErrInvalidQuantity  = errors.New("orderbook: quantity must be positive")
+	ErrPriceOutOfBounds = errors.New("orderbook: price outside venue bounds")
+	ErrPriceNotOnTick   = errors.New("orderbook: price not a multiple of the tick size")
+	ErrQuantityOverflow = errors.New("orderbook: price level quantity would exceed MaxQty")
+)
+
+// Config holds venue price rules. Prices must lie in [MinPrice, MaxPrice] and
+// be multiples of TickSize.
+type Config struct {
+	MinPrice Price
+	MaxPrice Price
+	TickSize Price
+}
+
+// Order is an immutable snapshot of a resting order. Qty is the remaining
+// open quantity.
+type Order struct {
+	ID    OrderID
+	Side  Side
+	Price Price
+	Qty   Qty
+}
+
+// Trade is one fill between an incoming (taker) order and a resting (maker)
+// order, at the maker's price.
 type Trade struct {
-	Price        float32
-	Volume       int
-	TakerOrderId int
-	MakerOrderId int
+	TakerID   OrderID
+	MakerID   OrderID
+	TakerSide Side
+	Price     Price
+	Qty       Qty
 }
 
-func (ob *OrderBook) match(side Side, takerId int, price float32, quantity int) []Trade {
-	trades := []Trade{}
-	var makerBook, takerBook Book
-	if side == ASK {
-		makerBook = &ob.BidBook
-		takerBook = &ob.AskBook
-	} else {
-		makerBook = &ob.AskBook
-		takerBook = &ob.BidBook
-	}
-
-	for makerBook.Len() > 0 && ((side == ASK && price <= makerBook.Peek().Price) || (side == BID && price >= makerBook.Peek().Price)) && quantity > 0 {
-		if n, ok := makerBook.GetLevel(makerBook.Peek().Price); ok {
-			for n.Level.Len() > 0 && quantity > 0 {
-				e := n.Level.Front()
-				o := e.Value.(*Order)
-				qty := max(min(o.Quantity, quantity), 0)
-				o.Quantity -= qty
-				quantity -= qty
-				trades = append(trades, Trade{o.Price, qty, takerId, o.OrderId})
-				if o.Quantity <= 0 {
-					makerBook.Remove(o.OrderId) // calls RemoveLevel when applicable
-				}
-			}
-		}
-	}
-	// Create a new limit order for any unfilled quantity
-	if quantity > 0 {
-		takerBook.Push(NewOrder(takerId, price, quantity))
-	}
-	return trades
+// Level is an aggregated price level.
+type Level struct {
+	Price  Price
+	Qty    Qty
+	Orders int
 }
 
-// Insert inserts a new bid or ask and returns any resulting trades: it first
-// checks for any price matches on the opposite side of the book, and creates
-// a new limit order for any unfilled quantity. New limit orders are queued
-// behind any existing orders at the same price level.
-func (ob *OrderBook) Insert(orderId int, side Side, price float32, volume int) []Trade {
-	return ob.match(side, orderId, price, volume)
+// ---------------------------------------------------------------------------
+// internal structures
+
+type order struct {
+	id    OrderID
+	side  Side
+	price Price
+	qty   Qty
 }
 
-// Update modifies an existing limit order and returns any resulting trades.
-// If the price has changed, it re-checks for any matches on the opposite side
-// of the book. Any modifications, with the exception of solely decreasing the
-// quantity, will reset the order's position to the back of the time queue.
-func (ob *OrderBook) Update(orderId int, price float32, volume int) ([]Trade, error) {
+type level struct {
+	price  Price
+	qty    Qty
+	orders list.List // of *order, in time priority
+	index  int       // position in the side's heap
+}
+
+type levelHeap struct {
+	levels []*level
+	bid    bool // true: max-heap on price; false: min-heap
+}
+
+func (h *levelHeap) Len() int { return len(h.levels) }
+
+func (h *levelHeap) Less(i, j int) bool {
+	if h.bid {
+		return h.levels[i].price > h.levels[j].price
+	}
+	return h.levels[i].price < h.levels[j].price
+}
+
+func (h *levelHeap) Swap(i, j int) {
+	h.levels[i], h.levels[j] = h.levels[j], h.levels[i]
+	h.levels[i].index = i
+	h.levels[j].index = j
+}
+
+func (h *levelHeap) Push(x interface{}) {
+	lv := x.(*level)
+	lv.index = len(h.levels)
+	h.levels = append(h.levels, lv)
+}
+
+func (h *levelHeap) Pop() interface{} {
+	n := len(h.levels) - 1
+	lv := h.levels[n]
+	h.levels[n] = nil
+	h.levels = h.levels[:n]
+	lv.index = -1
+	return lv
+}
+
+type sideBook struct {
+	side   Side
+	heap   levelHeap
+	levels map[Price]*level
+}
+
+func newSideBook(s Side) sideBook {
+	return sideBook{
+		side:   s,
+		heap:   levelHeap{bid: s == BID},
+		levels: make(map[Price]*level),
+	}
+}
+
+func (sb *sideBook) best() *level {
+	if len(sb.heap.levels) == 0 {
+		return nil
+	}
+	return sb.heap.levels[0]
+}
+
+// add appends o to the back of its price level, creating the level if needed.
+func (sb *sideBook) add(o *order) *list.Element {
+	lv, ok := sb.levels[o.price]
+	if !ok {
+		lv = &level{price: o.price}
+		lv.orders.Init()
+		heap.Push(&sb.heap, lv)
+		sb.levels[o.price] = lv
+	}
+	lv.qty += o.qty
+	return lv.orders.PushBack(o)
+}
+
+// remove unlinks e from its level and deletes the level if it becomes empty.
+func (sb *sideBook) remove(e *list.Element) {
+	o := e.Value.(*order)
+	lv := sb.levels[o.price]
+	lv.orders.Remove(e)
+	lv.qty -= o.qty
+	if lv.orders.Len() == 0 {
+		heap.Remove(&sb.heap, lv.index)
+		delete(sb.levels, o.price)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// OrderBook
+
+// OrderBook is a two-sided limit order book. It is not safe for concurrent use.
+type OrderBook struct {
+	cfg    Config
+	asks   sideBook
+	bids   sideBook
+	orders map[OrderID]*list.Element
+}
+
+// New returns an empty book with the given venue rules.
+func New(cfg Config) (*OrderBook, error) {
+	if cfg.TickSize <= 0 {
+		return nil, fmt.Errorf("%w: tick size %d must be positive", ErrInvalidConfig, cfg.TickSize)
+	}
+	if cfg.MinPrice > cfg.MaxPrice {
+		return nil, fmt.Errorf("%w: min price %d above max price %d", ErrInvalidConfig, cfg.MinPrice, cfg.MaxPrice)
+	}
+	if cfg.MinPrice%cfg.TickSize != 0 || cfg.MaxPrice%cfg.TickSize != 0 {
+		return nil, fmt.Errorf("%w: price bounds must be multiples of the tick size", ErrInvalidConfig)
+	}
+	return &OrderBook{
+		cfg:    cfg,
+		asks:   newSideBook(ASK),
+		bids:   newSideBook(BID),
+		orders: make(map[OrderID]*list.Element),
+	}, nil
+}
+
+// Config returns the venue rules the book was created with.
+func (ob *OrderBook) Config() Config { return ob.cfg }
+
+func (ob *OrderBook) book(s Side) *sideBook {
+	if s == ASK {
+		return &ob.asks
+	}
+	return &ob.bids
+}
+
+func (ob *OrderBook) checkPrice(p Price) error {
+	if p < ob.cfg.MinPrice || p > ob.cfg.MaxPrice {
+		return fmt.Errorf("%w: %d not in [%d, %d]", ErrPriceOutOfBounds, p, ob.cfg.MinPrice, ob.cfg.MaxPrice)
+	}
+	if p%ob.cfg.TickSize != 0 {
+		return fmt.Errorf("%w: %d (tick %d)", ErrPriceNotOnTick, p, ob.cfg.TickSize)
+	}
+	return nil
+}
+
+func checkQty(q Qty) error {
+	if q <= 0 {
+		return fmt.Errorf("%w: %d", ErrInvalidQuantity, q)
+	}
+	return nil
+}
+
+func crosses(taker Side, limit, resting Price) bool {
+	if taker == BID {
+		return limit >= resting
+	}
+	return limit <= resting
+}
+
+func (ob *OrderBook) wouldCross(side Side, price Price) bool {
+	lv := ob.book(side.opposite()).best()
+	return lv != nil && crosses(side, price, lv.price)
+}
+
+// checkCapacity rejects a command whose resting remainder could push the
+// total of its price level past MaxQty. replaced is quantity already in that
+// level that the command removes (an amended order's old quantity).
+//
+// Only a non-crossing order can join an existing level. An order that
+// crosses on arrival can only rest at a price where its own side has no
+// level, since the book is never crossed (every resting bid is below the
+// best ask, which a crossing bid's limit is at or above), and a new level's
+// total is at most one order's quantity. So the check is exact: it rejects
+// nothing that would fit.
+func (ob *OrderBook) checkCapacity(side Side, price Price, qty, replaced Qty) error {
+	if ob.wouldCross(side, price) {
+		return nil
+	}
+	lv, ok := ob.book(side).levels[price]
+	if !ok {
+		return nil
+	}
+	if lv.qty-replaced > MaxQty-qty {
+		return fmt.Errorf("%w: level %v %d holds %d, adding %d", ErrQuantityOverflow, side, price, lv.qty-replaced, qty)
+	}
+	return nil
+}
+
+// match executes an incoming order against the opposite side and returns the
+// trades and the unfilled remainder. Inputs must already be validated; match
+// cannot fail.
+func (ob *OrderBook) match(id OrderID, side Side, price Price, qty Qty) ([]Trade, Qty) {
 	var trades []Trade
-	update := func(book Book, e *list.Element) {
-		o := e.Value.(*Order)
-		if volume <= 0 {
-			book.Remove(o.OrderId)
-			return
+	opp := ob.book(side.opposite())
+	for qty > 0 {
+		lv := opp.best()
+		if lv == nil || !crosses(side, price, lv.price) {
+			break
 		}
-		if price != o.Price {
-			o.Quantity = volume
-			// TODO A small optimization is possible here by calling
-			// heap.Fix instead of removing when the order being updated is
-			// the only order at its price level.
-
-			book.Remove(o.OrderId)
-			// check for matches and insert any remaining quantity
-			trades = ob.match(book.Side(), o.OrderId, price, volume)
-		} else if volume < o.Quantity {
-			o.Quantity = volume
-			return
-		} else {
-			o.Quantity = volume
-			if l, ok := book.GetLevel(o.Price); ok {
-				l.Level.MoveToBack(e)
+		for qty > 0 && lv.orders.Len() > 0 {
+			e := lv.orders.Front()
+			m := e.Value.(*order)
+			fill := m.qty
+			if qty < fill {
+				fill = qty
+			}
+			m.qty -= fill
+			lv.qty -= fill
+			qty -= fill
+			trades = append(trades, Trade{TakerID: id, MakerID: m.id, TakerSide: side, Price: lv.price, Qty: fill})
+			if m.qty == 0 {
+				delete(ob.orders, m.id)
+				opp.remove(e) // deletes lv from the heap when it empties
 			}
 		}
 	}
-
-	if e, ok := ob.AskBook.Get(orderId); ok {
-		update(&ob.AskBook, e)
-		return trades, nil
-	}
-	if e, ok := ob.BidBook.Get(orderId); ok {
-		update(&ob.BidBook, e)
-		return trades, nil
-	}
-	// Discard any updates to orders that do not exist
-	// e.g. an update may be late to an order that has already filled
-	return trades, errors.New("Order does not exist")
+	return trades, qty
 }
 
-// Cancel removes an order from the Order Book.
-// An error is returned if no such order exists.
-func (ob *OrderBook) Cancel(orderId int) error {
-	err := ob.AskBook.Remove(orderId)
-	err2 := ob.BidBook.Remove(orderId)
-	if err != nil && err2 != nil {
-		return errors.New("Order does not exist")
+func (ob *OrderBook) rest(o *order) {
+	ob.orders[o.id] = ob.book(o.side).add(o)
+}
+
+// Insert submits a good-till-cancelled limit order. It matches against the
+// opposite side first; any remainder rests at the back of its price level.
+func (ob *OrderBook) Insert(id OrderID, side Side, price Price, qty Qty) ([]Trade, error) {
+	if !side.valid() {
+		return nil, fmt.Errorf("%w: %d", ErrInvalidSide, side)
+	}
+	if err := ob.checkPrice(price); err != nil {
+		return nil, err
+	}
+	if err := checkQty(qty); err != nil {
+		return nil, err
+	}
+	if _, ok := ob.orders[id]; ok {
+		return nil, fmt.Errorf("%w: %d", ErrDuplicateOrder, id)
+	}
+	if err := ob.checkCapacity(side, price, qty, 0); err != nil {
+		return nil, err
+	}
+
+	trades, rem := ob.match(id, side, price, qty)
+	if rem > 0 {
+		ob.rest(&order{id: id, side: side, price: price, qty: rem})
+	}
+	return trades, nil
+}
+
+// Amend changes a resting order's price and/or remaining quantity. qty is the
+// new open quantity, not a delta; to remove an order use Cancel.
+//
+// Insert and Amend reject with ErrQuantityOverflow, before any change, a
+// command whose remainder would push its price level's total past MaxQty.
+//
+// Priority rules:
+//   - same price and quantity: no-op, priority kept, no trades;
+//   - same price, lower quantity: reduced in place, priority kept;
+//   - same price, higher quantity: moved to the back of its level;
+//   - new price: removed and re-submitted as an incoming order with the same
+//     ID, so it may trade; any remainder rests at the back of the new level.
+func (ob *OrderBook) Amend(id OrderID, price Price, qty Qty) ([]Trade, error) {
+	e, ok := ob.orders[id]
+	if !ok {
+		return nil, fmt.Errorf("%w: %d", ErrUnknownOrder, id)
+	}
+	if err := ob.checkPrice(price); err != nil {
+		return nil, err
+	}
+	if err := checkQty(qty); err != nil {
+		return nil, err
+	}
+
+	o := e.Value.(*order)
+	sb := ob.book(o.side)
+	switch {
+	case price == o.price && qty == o.qty:
+		return nil, nil
+	case price == o.price && qty < o.qty:
+		sb.levels[o.price].qty -= o.qty - qty
+		o.qty = qty
+		return nil, nil
+	case price == o.price:
+		// A resting price cannot cross, so no matching is needed.
+		if err := ob.checkCapacity(o.side, price, qty, o.qty); err != nil {
+			return nil, err
+		}
+		sb.remove(e)
+		o.qty = qty
+		ob.orders[id] = sb.add(o)
+		return nil, nil
+	}
+
+	if err := ob.checkCapacity(o.side, price, qty, 0); err != nil {
+		return nil, err
+	}
+	sb.remove(e)
+	delete(ob.orders, id)
+	trades, rem := ob.match(id, o.side, price, qty)
+	if rem > 0 {
+		ob.rest(&order{id: id, side: o.side, price: price, qty: rem})
+	}
+	return trades, nil
+}
+
+// Cancel removes a resting order.
+func (ob *OrderBook) Cancel(id OrderID) error {
+	e, ok := ob.orders[id]
+	if !ok {
+		return fmt.Errorf("%w: %d", ErrUnknownOrder, id)
+	}
+	ob.book(e.Value.(*order).side).remove(e)
+	delete(ob.orders, id)
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// read API
+
+// Get returns a snapshot of a resting order.
+func (ob *OrderBook) Get(id OrderID) (Order, bool) {
+	e, ok := ob.orders[id]
+	if !ok {
+		return Order{}, false
+	}
+	o := e.Value.(*order)
+	return Order{ID: o.id, Side: o.side, Price: o.price, Qty: o.qty}, true
+}
+
+// Len returns the number of resting orders on both sides.
+func (ob *OrderBook) Len() int { return len(ob.orders) }
+
+func levelOf(lv *level) Level {
+	return Level{Price: lv.price, Qty: lv.qty, Orders: lv.orders.Len()}
+}
+
+// BestBid returns the highest bid level, if any.
+func (ob *OrderBook) BestBid() (Level, bool) { return ob.bestOf(BID) }
+
+// BestAsk returns the lowest ask level, if any.
+func (ob *OrderBook) BestAsk() (Level, bool) { return ob.bestOf(ASK) }
+
+func (ob *OrderBook) bestOf(s Side) (Level, bool) {
+	lv := ob.book(s).best()
+	if lv == nil {
+		return Level{}, false
+	}
+	return levelOf(lv), true
+}
+
+// Depth returns up to n levels of one side, best price first. n <= 0 returns
+// every level. It costs O(L log L) for L levels on that side.
+func (ob *OrderBook) Depth(s Side, n int) []Level {
+	sb := ob.book(s)
+	out := make([]Level, 0, len(sb.heap.levels))
+	for _, lv := range sb.heap.levels {
+		out = append(out, levelOf(lv))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if s == BID {
+			return out[i].Price > out[j].Price
+		}
+		return out[i].Price < out[j].Price
+	})
+	if n > 0 && n < len(out) {
+		out = out[:n]
+	}
+	return out
+}
+
+// Orders returns every resting order on one side in priority order: best
+// price first, then time.
+func (ob *OrderBook) Orders(s Side) []Order {
+	var out []Order
+	sb := ob.book(s)
+	for _, l := range ob.Depth(s, 0) {
+		for e := sb.levels[l.Price].orders.Front(); e != nil; e = e.Next() {
+			o := e.Value.(*order)
+			out = append(out, Order{ID: o.id, Side: o.side, Price: o.price, Qty: o.qty})
+		}
+	}
+	return out
+}
+
+// CheckInvariants verifies the book's internal consistency: heap order and
+// indices, level maps, cached level totals, the ID index, venue price rules,
+// and that the book is not crossed. It is O(n) and meant for tests and
+// debugging.
+func (ob *OrderBook) CheckInvariants() error {
+	seen := 0
+	for _, s := range []Side{ASK, BID} {
+		sb := ob.book(s)
+		if sb.side != s || sb.heap.bid != (s == BID) {
+			return fmt.Errorf("%v book misconfigured", s)
+		}
+		if len(sb.levels) != len(sb.heap.levels) {
+			return fmt.Errorf("%v: %d levels in map, %d in heap", s, len(sb.levels), len(sb.heap.levels))
+		}
+		for i, lv := range sb.heap.levels {
+			if lv.index != i {
+				return fmt.Errorf("%v: level %d has index %d at heap position %d", s, lv.price, lv.index, i)
+			}
+			if i > 0 && sb.heap.Less(i, (i-1)/2) {
+				return fmt.Errorf("%v: heap order violated at position %d", s, i)
+			}
+			if sb.levels[lv.price] != lv {
+				return fmt.Errorf("%v: level map entry for %d does not match heap", s, lv.price)
+			}
+			if err := ob.checkPrice(lv.price); err != nil {
+				return fmt.Errorf("%v: level price: %v", s, err)
+			}
+			if lv.orders.Len() == 0 {
+				return fmt.Errorf("%v: empty level %d", s, lv.price)
+			}
+			var total Qty
+			for e := lv.orders.Front(); e != nil; e = e.Next() {
+				o := e.Value.(*order)
+				if o.qty <= 0 {
+					return fmt.Errorf("order %d has non-positive quantity %d", o.id, o.qty)
+				}
+				if o.side != s || o.price != lv.price {
+					return fmt.Errorf("order %d (%v @ %d) filed under %v @ %d", o.id, o.side, o.price, s, lv.price)
+				}
+				if o.qty > MaxQty-total {
+					return fmt.Errorf("%v: level %d total exceeds MaxQty", s, lv.price)
+				}
+				if ob.orders[o.id] != e {
+					return fmt.Errorf("order %d missing from or stale in ID index", o.id)
+				}
+				total += o.qty
+				seen++
+			}
+			if total != lv.qty {
+				return fmt.Errorf("%v: level %d caches qty %d, orders sum to %d", s, lv.price, lv.qty, total)
+			}
+		}
+	}
+	if seen != len(ob.orders) {
+		return fmt.Errorf("ID index has %d entries, book holds %d orders", len(ob.orders), seen)
+	}
+	if bid, ask := ob.bids.best(), ob.asks.best(); bid != nil && ask != nil && bid.price >= ask.price {
+		return fmt.Errorf("book crossed: bid %d >= ask %d", bid.price, ask.price)
 	}
 	return nil
 }

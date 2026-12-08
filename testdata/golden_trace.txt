@@ -1,0 +1,301 @@
+000 amend id=26 25 x 11 -> err=orderbook: order does not exist
+001 insert id=24 ASK 10 x 4 -> err=<nil>
+002 amend id=12 3 x 5 -> err=orderbook: order does not exist
+003 insert id=31 BID 0 x 7 -> err=orderbook: price outside venue bounds
+004 insert id=32 BID 7 x 8 -> err=orderbook: price not a multiple of the tick size
+005 insert id=25 ASK 8 x 9 -> err=<nil>
+006 cancel id=34 -> err=orderbook: order does not exist
+007 insert id=17 ASK 10 x 6 -> err=<nil>
+008 insert id=24 BID 32 x 8 -> err=orderbook: order ID already active
+009 cancel id=37 -> err=orderbook: order does not exist
+010 insert id=7 ASK 0 x 5 -> err=orderbook: price outside venue bounds
+011 insert id=22 ASK 15 x 9 -> err=orderbook: price not a multiple of the tick size
+012 amend id=15 38 x 6 -> err=orderbook: order does not exist
+013 insert id=30 BID 15 x 4 -> err=orderbook: price not a multiple of the tick size
+014 insert id=30 ASK 16 x 3 -> err=<nil>
+015 insert id=23 ASK 30 x 2 -> err=<nil>
+016 insert id=15 BID 9 x 9 -> err=orderbook: price not a multiple of the tick size
+017 insert id=24 ASK 0 x 7 -> err=orderbook: price outside venue bounds
+018 insert id=34 ASK 8 x 6 -> err=<nil>
+019 insert id=33 ASK 29 x 5 -> err=orderbook: price not a multiple of the tick size
+020 insert id=31 ASK 11 x 5 -> err=orderbook: price not a multiple of the tick size
+021 insert id=30 ASK 33 x 11 -> err=orderbook: price not a multiple of the tick size
+022 insert id=4 ASK 22 x 7 -> err=<nil>
+023 insert id=27 ASK 38 x 6 -> err=<nil>
+024 insert id=4 ASK 4 x 7 -> err=orderbook: order ID already active
+025 cancel id=17 -> err=<nil>
+026 insert id=2 ASK 19 x 7 -> err=orderbook: price not a multiple of the tick size
+027 insert id=11 BID 14 x 10 -> err=<nil> | 11<-25 BID 8 x 9 | 11<-34 BID 8 x 1
+028 amend id=19 2 x 3 -> err=orderbook: order does not exist
+029 insert id=19 ASK 4 x 7 -> err=<nil>
+030 cancel id=25 -> err=orderbook: order does not exist
+031 amend id=39 29 x 1 -> err=orderbook: order does not exist
+032 amend id=35 14 x 10 -> err=orderbook: order does not exist
+033 insert id=8 Side(2) 19 x 7 -> err=orderbook: invalid side
+034 insert id=32 ASK 29 x 8 -> err=orderbook: price not a multiple of the tick size
+035 insert id=24 ASK 25 x 5 -> err=orderbook: price not a multiple of the tick size
+036 cancel id=25 -> err=orderbook: order does not exist
+037 insert id=19 Side(3) 17 x 5 -> err=orderbook: invalid side
+038 amend id=21 13 x 3 -> err=orderbook: order does not exist
+039 cancel id=8 -> err=orderbook: order does not exist
+040 insert id=13 BID 32 x 5 -> err=<nil> | 13<-19 BID 4 x 5
+041 insert id=25 ASK 5 x 11 -> err=orderbook: price not a multiple of the tick size
+042 insert id=28 ASK 11 x 2 -> err=orderbook: price not a multiple of the tick size
+043 insert id=9 ASK 20 x 10 -> err=<nil>
+044 amend id=27 35 x 10 -> err=orderbook: price not a multiple of the tick size
+045 insert id=21 BID 33 x 6 -> err=orderbook: price not a multiple of the tick size
+046 amend id=1 19 x 9 -> err=orderbook: order does not exist
+047 insert id=6 BID 4 x 8 -> err=<nil> | 6<-19 BID 4 x 2
+048 amend id=29 32 x 0 -> err=orderbook: order does not exist
+049 insert id=32 ASK 30 x 5 -> err=<nil>
+050 insert id=26 BID 7 x 11 -> err=orderbook: price not a multiple of the tick size
+051 amend id=5 42 x 4 -> err=orderbook: order does not exist
+052 insert id=37 ASK 28 x 10 -> err=<nil>
+053 insert id=35 BID 23 x 8 -> err=orderbook: price not a multiple of the tick size
+054 insert id=7 BID 37 x 3 -> err=orderbook: price not a multiple of the tick size
+055 insert id=11 BID 18 x 4 -> err=<nil> | 11<-34 BID 8 x 4
+056 insert id=20 ASK 9 x 1 -> err=orderbook: price not a multiple of the tick size
+057 amend id=6 15 x 6 -> err=orderbook: price not a multiple of the tick size
+058 insert id=14 BID 34 x 6 -> err=<nil> | 14<-34 BID 8 x 1 | 14<-24 BID 10 x 4 | 14<-30 BID 16 x 1
+059 cancel id=36 -> err=orderbook: order does not exist
+060 cancel id=5 -> err=orderbook: order does not exist
+061 cancel id=14 -> err=orderbook: order does not exist
+062 insert id=34 ASK 24 x 9 -> err=<nil>
+063 amend id=23 39 x 1 -> err=orderbook: price not a multiple of the tick size
+064 cancel id=23 -> err=<nil>
+065 cancel id=18 -> err=orderbook: order does not exist
+066 cancel id=39 -> err=orderbook: order does not exist
+067 insert id=2 BID 9 x 0 -> err=orderbook: price not a multiple of the tick size
+068 insert id=20 ASK 23 x 2 -> err=orderbook: price not a multiple of the tick size
+069 insert id=17 ASK 22 x 8 -> err=<nil>
+070 insert id=26 BID 36 x 6 -> err=<nil> | 26<-30 BID 16 x 2 | 26<-9 BID 20 x 4
+071 cancel id=0 -> err=orderbook: order does not exist
+072 insert id=25 ASK 17 x 11 -> err=orderbook: price not a multiple of the tick size
+073 insert id=18 BID 15 x 3 -> err=orderbook: price not a multiple of the tick size
+074 cancel id=32 -> err=<nil>
+075 amend id=2 18 x 5 -> err=orderbook: order does not exist
+076 insert id=29 ASK 42 x 3 -> err=orderbook: price outside venue bounds
+077 insert id=37 ASK 32 x 5 -> err=orderbook: order ID already active
+078 amend id=23 1 x 7 -> err=orderbook: order does not exist
+079 cancel id=31 -> err=orderbook: order does not exist
+080 insert id=27 Side(3) 20 x 8 -> err=orderbook: invalid side
+081 insert id=24 BID 30 x 9 -> err=<nil> | 24<-9 BID 20 x 6 | 24<-4 BID 22 x 3
+082 insert id=37 ASK 5 x 10 -> err=orderbook: price not a multiple of the tick size
+083 insert id=13 ASK 29 x 7 -> err=orderbook: price not a multiple of the tick size
+084 insert id=29 ASK 26 x 4 -> err=<nil>
+085 amend id=18 42 x 11 -> err=orderbook: order does not exist
+086 insert id=39 BID 3 x 5 -> err=orderbook: price not a multiple of the tick size
+087 insert id=25 ASK 9 x 2 -> err=orderbook: price not a multiple of the tick size
+088 insert id=1 ASK 4 x 4 -> err=<nil> | 1<-6 ASK 4 x 4
+089 insert id=34 ASK 29 x 0 -> err=orderbook: price not a multiple of the tick size
+090 insert id=35 BID 32 x 8 -> err=<nil> | 35<-4 BID 22 x 4 | 35<-17 BID 22 x 4
+091 cancel id=35 -> err=orderbook: order does not exist
+092 insert id=38 ASK 5 x 8 -> err=orderbook: price not a multiple of the tick size
+093 insert id=15 BID 11 x 1 -> err=orderbook: price not a multiple of the tick size
+094 insert id=38 ASK 12 x 4 -> err=<nil>
+095 insert id=34 ASK 10 x 11 -> err=orderbook: order ID already active
+096 amend id=16 30 x 0 -> err=orderbook: order does not exist
+097 amend id=31 18 x 11 -> err=orderbook: order does not exist
+098 cancel id=1 -> err=orderbook: order does not exist
+099 insert id=19 ASK 43 x 1 -> err=orderbook: price outside venue bounds
+100 amend id=25 10 x 10 -> err=orderbook: order does not exist
+101 insert id=3 ASK 1 x 4 -> err=orderbook: price outside venue bounds
+102 insert id=10 ASK 38 x 0 -> err=orderbook: quantity must be positive
+103 insert id=0 BID 34 x 4 -> err=<nil> | 0<-38 BID 12 x 4
+104 cancel id=30 -> err=orderbook: order does not exist
+105 insert id=14 BID 0 x 2 -> err=orderbook: price outside venue bounds
+106 cancel id=30 -> err=orderbook: order does not exist
+107 cancel id=24 -> err=orderbook: order does not exist
+108 insert id=7 ASK 43 x 10 -> err=orderbook: price outside venue bounds
+109 amend id=18 16 x 0 -> err=orderbook: order does not exist
+110 insert id=6 ASK 35 x 8 -> err=orderbook: price not a multiple of the tick size
+111 insert id=23 ASK 33 x 1 -> err=orderbook: price not a multiple of the tick size
+112 insert id=28 BID 7 x 8 -> err=orderbook: price not a multiple of the tick size
+113 insert id=36 ASK 10 x 9 -> err=<nil>
+114 amend id=21 28 x 2 -> err=orderbook: order does not exist
+115 insert id=0 ASK 2 x 1 -> err=<nil> | 0<-6 ASK 4 x 1
+116 insert id=21 ASK 23 x 9 -> err=orderbook: price not a multiple of the tick size
+117 cancel id=0 -> err=orderbook: order does not exist
+118 insert id=24 BID 3 x 3 -> err=orderbook: price not a multiple of the tick size
+119 insert id=8 BID 16 x 7 -> err=<nil> | 8<-36 BID 10 x 7
+120 amend id=20 15 x 2 -> err=orderbook: order does not exist
+121 cancel id=4 -> err=orderbook: order does not exist
+122 cancel id=2 -> err=orderbook: order does not exist
+123 insert id=8 ASK 25 x 10 -> err=orderbook: price not a multiple of the tick size
+124 insert id=35 BID 4 x 8 -> err=<nil>
+125 insert id=36 ASK 32 x 3 -> err=orderbook: order ID already active
+126 insert id=29 ASK 26 x 11 -> err=orderbook: order ID already active
+127 amend id=17 1 x 3 -> err=orderbook: price outside venue bounds
+128 insert id=34 ASK 18 x 11 -> err=orderbook: order ID already active
+129 amend id=18 2 x 8 -> err=orderbook: order does not exist
+130 amend id=3 40 x 8 -> err=orderbook: order does not exist
+131 insert id=19 ASK 11 x 7 -> err=orderbook: price not a multiple of the tick size
+132 cancel id=4 -> err=orderbook: order does not exist
+133 insert id=27 BID 7 x 11 -> err=orderbook: price not a multiple of the tick size
+134 insert id=11 ASK 12 x 10 -> err=<nil>
+135 cancel id=17 -> err=<nil>
+136 insert id=14 ASK 21 x 7 -> err=orderbook: price not a multiple of the tick size
+137 insert id=15 BID 9 x 9 -> err=orderbook: price not a multiple of the tick size
+138 insert id=12 BID 13 x 7 -> err=orderbook: price not a multiple of the tick size
+139 insert id=24 BID 21 x 4 -> err=orderbook: price not a multiple of the tick size
+140 amend id=38 1 x 3 -> err=orderbook: order does not exist
+141 amend id=39 9 x 1 -> err=orderbook: order does not exist
+142 insert id=20 ASK 42 x 0 -> err=orderbook: price outside venue bounds
+143 cancel id=9 -> err=orderbook: order does not exist
+144 amend id=3 31 x 3 -> err=orderbook: order does not exist
+145 cancel id=39 -> err=orderbook: order does not exist
+146 insert id=21 BID 2 x 1 -> err=<nil>
+147 insert id=30 BID 38 x 4 -> err=<nil> | 30<-36 BID 10 x 2 | 30<-11 BID 12 x 2
+148 cancel id=5 -> err=orderbook: order does not exist
+149 insert id=18 ASK 26 x 9 -> err=<nil>
+150 amend id=11 29 x 2 -> err=orderbook: price not a multiple of the tick size
+151 amend id=19 1 x 11 -> err=orderbook: order does not exist
+152 cancel id=36 -> err=orderbook: order does not exist
+153 cancel id=12 -> err=orderbook: order does not exist
+154 cancel id=3 -> err=orderbook: order does not exist
+155 insert id=18 ASK 31 x 3 -> err=orderbook: price not a multiple of the tick size
+156 amend id=36 42 x 1 -> err=orderbook: order does not exist
+157 insert id=34 BID 3 x 8 -> err=orderbook: price not a multiple of the tick size
+158 amend id=28 27 x -2 -> err=orderbook: order does not exist
+159 cancel id=22 -> err=orderbook: order does not exist
+160 cancel id=34 -> err=<nil>
+161 cancel id=8 -> err=orderbook: order does not exist
+162 cancel id=14 -> err=orderbook: order does not exist
+163 amend id=32 19 x 8 -> err=orderbook: order does not exist
+164 cancel id=21 -> err=<nil>
+165 insert id=10 BID 14 x 8 -> err=<nil> | 10<-11 BID 12 x 8
+166 cancel id=13 -> err=orderbook: order does not exist
+167 insert id=22 BID 28 x 6 -> err=<nil> | 22<-29 BID 26 x 4 | 22<-18 BID 26 x 2
+168 cancel id=17 -> err=orderbook: order does not exist
+169 cancel id=10 -> err=orderbook: order does not exist
+170 insert id=13 ASK 35 x 6 -> err=orderbook: price not a multiple of the tick size
+171 amend id=31 26 x 4 -> err=orderbook: order does not exist
+172 insert id=12 BID 21 x 9 -> err=orderbook: price not a multiple of the tick size
+173 insert id=34 BID 1 x 9 -> err=orderbook: price outside venue bounds
+174 insert id=24 ASK 9 x 8 -> err=orderbook: price not a multiple of the tick size
+175 insert id=13 BID 37 x 5 -> err=orderbook: price not a multiple of the tick size
+176 amend id=25 30 x 4 -> err=orderbook: order does not exist
+177 insert id=25 ASK 15 x 3 -> err=orderbook: price not a multiple of the tick size
+178 cancel id=25 -> err=orderbook: order does not exist
+179 insert id=33 ASK 41 x 3 -> err=orderbook: price outside venue bounds
+180 insert id=11 ASK 5 x 10 -> err=orderbook: price not a multiple of the tick size
+181 cancel id=1 -> err=orderbook: order does not exist
+182 insert id=38 BID 2 x 5 -> err=<nil>
+183 cancel id=17 -> err=orderbook: order does not exist
+184 insert id=29 ASK 7 x 11 -> err=orderbook: price not a multiple of the tick size
+185 cancel id=17 -> err=orderbook: order does not exist
+186 insert id=33 ASK 41 x 7 -> err=orderbook: price outside venue bounds
+187 insert id=32 ASK 9 x 4 -> err=orderbook: price not a multiple of the tick size
+188 insert id=18 ASK 3 x 1 -> err=orderbook: price not a multiple of the tick size
+189 cancel id=22 -> err=orderbook: order does not exist
+190 insert id=8 BID 25 x 2 -> err=orderbook: price not a multiple of the tick size
+191 insert id=0 BID 19 x 11 -> err=orderbook: price not a multiple of the tick size
+192 insert id=21 BID 20 x 4 -> err=<nil>
+193 amend id=8 32 x 3 -> err=orderbook: order does not exist
+194 cancel id=25 -> err=orderbook: order does not exist
+195 cancel id=37 -> err=<nil>
+196 insert id=31 ASK 12 x 8 -> err=<nil> | 31<-21 ASK 20 x 4
+197 insert id=2 BID 43 x 2 -> err=orderbook: price outside venue bounds
+198 cancel id=32 -> err=orderbook: order does not exist
+199 insert id=31 BID 37 x 10 -> err=orderbook: price not a multiple of the tick size
+200 cancel id=26 -> err=orderbook: order does not exist
+201 insert id=3 ASK 40 x 7 -> err=<nil>
+202 amend id=38 39 x 6 -> err=orderbook: price not a multiple of the tick size
+203 cancel id=31 -> err=<nil>
+204 insert id=30 BID 17 x 11 -> err=orderbook: price not a multiple of the tick size
+205 amend id=27 30 x 0 -> err=orderbook: quantity must be positive
+206 amend id=19 11 x 8 -> err=orderbook: order does not exist
+207 insert id=34 BID 11 x 4 -> err=orderbook: price not a multiple of the tick size
+208 cancel id=14 -> err=orderbook: order does not exist
+209 insert id=31 ASK 25 x 6 -> err=orderbook: price not a multiple of the tick size
+210 insert id=17 ASK 33 x 2 -> err=orderbook: price not a multiple of the tick size
+211 insert id=21 ASK 42 x 4 -> err=orderbook: price outside venue bounds
+212 amend id=12 37 x 1 -> err=orderbook: order does not exist
+213 insert id=27 ASK 35 x 7 -> err=orderbook: price not a multiple of the tick size
+214 insert id=23 BID 6 x 3 -> err=<nil>
+215 insert id=32 ASK 22 x 4 -> err=<nil>
+216 insert id=16 BID 40 x 3 -> err=<nil> | 16<-32 BID 22 x 3
+217 insert id=18 BID 35 x 4 -> err=orderbook: price not a multiple of the tick size
+218 amend id=29 43 x 1 -> err=orderbook: order does not exist
+219 insert id=3 BID 30 x 7 -> err=orderbook: order ID already active
+220 cancel id=8 -> err=orderbook: order does not exist
+221 amend id=13 0 x 7 -> err=orderbook: order does not exist
+222 insert id=11 ASK 34 x 0 -> err=orderbook: quantity must be positive
+223 amend id=29 7 x 11 -> err=orderbook: order does not exist
+224 insert id=39 BID 4 x 5 -> err=<nil>
+225 insert id=26 BID 39 x 3 -> err=orderbook: price not a multiple of the tick size
+226 insert id=32 BID 41 x 11 -> err=orderbook: price outside venue bounds
+227 insert id=28 BID 7 x 9 -> err=orderbook: price not a multiple of the tick size
+228 cancel id=14 -> err=orderbook: order does not exist
+229 insert id=15 ASK 32 x 2 -> err=<nil>
+230 cancel id=5 -> err=orderbook: order does not exist
+231 amend id=21 18 x 4 -> err=orderbook: order does not exist
+232 cancel id=32 -> err=<nil>
+233 insert id=37 ASK 34 x 8 -> err=<nil>
+234 cancel id=28 -> err=orderbook: order does not exist
+235 cancel id=14 -> err=orderbook: order does not exist
+236 insert id=39 ASK 43 x 9 -> err=orderbook: price outside venue bounds
+237 insert id=38 ASK 37 x 3 -> err=orderbook: price not a multiple of the tick size
+238 insert id=8 BID 35 x 11 -> err=orderbook: price not a multiple of the tick size
+239 amend id=38 21 x 10 -> err=orderbook: price not a multiple of the tick size
+240 insert id=4 BID 9 x 10 -> err=orderbook: price not a multiple of the tick size
+241 amend id=37 32 x 4 -> err=<nil>
+242 insert id=15 BID 36 x 1 -> err=orderbook: order ID already active
+243 cancel id=6 -> err=<nil>
+244 cancel id=0 -> err=orderbook: order does not exist
+245 cancel id=25 -> err=orderbook: order does not exist
+246 insert id=37 BID 6 x 8 -> err=orderbook: order ID already active
+247 cancel id=32 -> err=orderbook: order does not exist
+248 insert id=15 BID 19 x 5 -> err=orderbook: price not a multiple of the tick size
+249 insert id=21 BID 20 x 9 -> err=<nil>
+250 amend id=34 20 x 2 -> err=orderbook: order does not exist
+251 amend id=17 7 x 6 -> err=orderbook: order does not exist
+252 amend id=15 40 x 10 -> err=<nil>
+253 amend id=33 3 x 6 -> err=orderbook: order does not exist
+254 insert id=6 BID 10 x 9 -> err=<nil>
+255 insert id=37 BID 19 x 8 -> err=orderbook: price not a multiple of the tick size
+256 amend id=35 5 x 9 -> err=orderbook: price not a multiple of the tick size
+257 cancel id=11 -> err=orderbook: order does not exist
+258 insert id=16 ASK 6 x 9 -> err=<nil> | 16<-21 ASK 20 x 9
+259 insert id=37 BID 12 x 0 -> err=orderbook: quantity must be positive
+260 insert id=10 BID 6 x 10 -> err=<nil>
+261 amend id=16 5 x 8 -> err=orderbook: order does not exist
+262 amend id=28 27 x 0 -> err=orderbook: order does not exist
+263 insert id=7 BID 34 x 0 -> err=orderbook: quantity must be positive
+264 insert id=17 BID 16 x 10 -> err=<nil>
+265 insert id=6 BID 11 x 1 -> err=orderbook: price not a multiple of the tick size
+266 cancel id=18 -> err=<nil>
+267 insert id=7 BID 24 x -2 -> err=orderbook: quantity must be positive
+268 amend id=31 12 x 2 -> err=orderbook: order does not exist
+269 amend id=0 42 x 2 -> err=orderbook: order does not exist
+270 insert id=24 ASK 12 x 5 -> err=<nil> | 24<-17 ASK 16 x 5
+271 insert id=31 ASK 7 x 11 -> err=orderbook: price not a multiple of the tick size
+272 insert id=35 ASK 1 x 7 -> err=orderbook: price outside venue bounds
+273 insert id=35 BID 14 x 6 -> err=orderbook: order ID already active
+274 insert id=33 BID 35 x 4 -> err=orderbook: price not a multiple of the tick size
+275 insert id=11 BID 22 x 7 -> err=<nil>
+276 cancel id=5 -> err=orderbook: order does not exist
+277 cancel id=17 -> err=<nil>
+278 cancel id=14 -> err=orderbook: order does not exist
+279 amend id=19 31 x 2 -> err=orderbook: order does not exist
+280 amend id=24 33 x 5 -> err=orderbook: order does not exist
+281 insert id=25 ASK 17 x 0 -> err=orderbook: price not a multiple of the tick size
+282 insert id=17 BID 11 x 3 -> err=orderbook: price not a multiple of the tick size
+283 insert id=39 ASK 23 x 6 -> err=orderbook: price not a multiple of the tick size
+284 amend id=24 5 x 6 -> err=orderbook: order does not exist
+285 insert id=37 BID 36 x 5 -> err=orderbook: order ID already active
+286 insert id=23 BID 43 x 10 -> err=orderbook: price outside venue bounds
+287 insert id=38 ASK 33 x 8 -> err=orderbook: price not a multiple of the tick size
+288 insert id=14 ASK 20 x 11 -> err=<nil> | 14<-11 ASK 22 x 7
+289 insert id=28 ASK 4 x 2 -> err=<nil> | 28<-6 ASK 10 x 2
+290 insert id=6 Side(3) 42 x 3 -> err=orderbook: invalid side
+291 cancel id=20 -> err=orderbook: order does not exist
+292 amend id=20 41 x 7 -> err=orderbook: order does not exist
+293 insert id=34 ASK 5 x 7 -> err=orderbook: price not a multiple of the tick size
+294 insert id=7 ASK 7 x 2 -> err=orderbook: price not a multiple of the tick size
+295 insert id=2 ASK 10 x 11 -> err=<nil> | 2<-6 ASK 10 x 7
+296 insert id=8 ASK 11 x 2 -> err=orderbook: price not a multiple of the tick size
+297 insert id=39 ASK 12 x 0 -> err=orderbook: quantity must be positive
+298 insert id=39 ASK 5 x 6 -> err=orderbook: price not a multiple of the tick size
+299 insert id=21 ASK 11 x 10 -> err=orderbook: price not a multiple of the tick size
+final asks=[{2 ASK 10 4} {14 ASK 20 4} {37 ASK 32 4} {27 ASK 38 6} {3 ASK 40 7} {15 ASK 40 10}] bids=[{23 BID 6 3} {10 BID 6 10} {35 BID 4 8} {39 BID 4 5} {38 BID 2 5}]
