@@ -238,6 +238,20 @@ func TestDepthMatchesSort(t *testing.T) {
 	}
 }
 
+// Liquidity summed across levels can exceed MaxQty even when each level fits.
+func TestFOKAcrossLevelsBeyondMaxQty(t *testing.T) {
+	ob := newBook(t)
+	submit(t, ob, Request{ID: 1, Side: ASK, Price: 49, Qty: MaxQty - 1})
+	submit(t, ob, Request{ID: 2, Side: ASK, Price: 50, Qty: 2})
+	res := submit(t, ob, Request{ID: 9, Side: BID, Price: 50, Qty: MaxQty, TIF: FOK})
+	if res.Cancelled != 0 || len(res.Trades) != 2 || res.Trades[1].Qty != 1 {
+		t.Fatalf("FOK result %+v", res)
+	}
+	if o, _ := ob.Get(2); o.Qty != 1 {
+		t.Errorf("ask 2 = %+v, want 1 left", o)
+	}
+}
+
 // IOC and FOK orders never rest, so a full level at their price must not
 // reject them.
 func TestNonRestingOrdersIgnoreLevelCapacity(t *testing.T) {

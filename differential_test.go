@@ -194,6 +194,30 @@ func TestDifferentialRandom(t *testing.T) {
 // running sums can overflow.
 var boundaryQtys = []Qty{1, 2, MaxQty / 2, MaxQty/2 + 1, MaxQty - 2, MaxQty - 1, MaxQty}
 
+// boundaryOps is randomOps with every quantity drawn from boundaryQtys.
+func boundaryOps(rng *rand.Rand, n int) []op {
+	ops := randomOps(rng, n, true)
+	for i := range ops {
+		ops[i].qty = boundaryQtys[rng.Intn(len(boundaryQtys))]
+	}
+	return ops
+}
+
+func TestDifferentialBoundaryQuantities(t *testing.T) {
+	seeds := 50
+	if testing.Short() {
+		seeds = 5
+	}
+	for _, stp := range stpModes {
+		for seed := 0; seed < seeds; seed++ {
+			stp, seed := stp, seed
+			t.Run(fmt.Sprintf("stp-%d/seed-%d", stp, seed), func(t *testing.T) {
+				runDifferential(t, cfgWith(stp), boundaryOps(rand.New(rand.NewSource(int64(seed))), 300))
+			})
+		}
+	}
+}
+
 // fuzzQty maps a byte to a quantity: small signed values, plus the top of the
 // byte range mapped onto boundaryQtys so the fuzzer reaches the int64 limit.
 func fuzzQty(b byte) Qty {
@@ -233,6 +257,8 @@ func FuzzDifferential(f *testing.F) {
 	f.Add([]byte{1, 0, 1, 4, 20, 9, 0, 0, 2, 4, 20, 9, 0, 0, 3, 3, 20, 30, 1, 1, 1, 0, 20, 4, 0})
 	f.Add([]byte{2, 0, 1, 3, 10, 5, 0, 0, 2, 4, 10, 8, 2, 0, 3, 4, 10, 8, 1, 0, 4, 1, 8, 3, 3})
 	f.Add([]byte{3, 0, 1, 0, 3, 5, 3, 0, 2, 4, 4, 5, 0, 1, 1, 0, 0x80, 0, 0, 2, 9, 0, 0, 0, 0})
+	// FOK across two levels whose total exceeds MaxQty.
+	f.Add([]byte{0, 0, 1, 0, 20, 0x7e, 0, 0, 2, 0, 22, 0x7d, 0, 0, 3, 1, 22, 0x7f, 2})
 	f.Fuzz(func(t *testing.T, data []byte) {
 		cfg, ops := decodeFuzz(data)
 		runDifferential(t, cfg, ops)

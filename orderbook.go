@@ -471,7 +471,7 @@ func (ob *OrderBook) selfTrade(taker, maker OwnerID) bool {
 // now. It mirrors match exactly, including self-trade prevention, but does
 // not modify the book.
 func (ob *OrderBook) fillable(owner OwnerID, side Side, price Price, qty Qty) bool {
-	var avail Qty
+	need := qty // counts down, so it cannot overflow however deep the book
 	blocked := false
 	ob.book(side.opposite()).walk(func(lv *level) bool {
 		if !crosses(side, price, lv.price) {
@@ -486,14 +486,15 @@ func (ob *OrderBook) fillable(owner OwnerID, side Side, price Price, qty Qty) bo
 				blocked = true
 				return false
 			}
-			avail += m.qty
-			if avail >= qty {
+			if m.qty >= need {
+				need = 0
 				return false
 			}
+			need -= m.qty
 		}
 		return true
 	})
-	return !blocked && avail >= qty
+	return !blocked && need == 0
 }
 
 // match executes an incoming order against the opposite side. Inputs must
