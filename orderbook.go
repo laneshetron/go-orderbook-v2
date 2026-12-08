@@ -15,7 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"sort"
 )
 
 // Price is a price in integer ticks.
@@ -31,6 +30,11 @@ const MaxQty = Qty(math.MaxInt64)
 // OrderID is a caller-assigned order identifier. It must be unique among the
 // orders resting in the book on either side.
 type OrderID uint64
+
+// OwnerID identifies the account behind an order, for self-trade
+// prevention. Zero means "no owner": such orders are never treated as
+// self-trades.
+type OwnerID uint64
 
 // Side is the side of the book an order rests on.
 type Side uint8
@@ -59,42 +63,127 @@ func (s Side) String() string {
 	return fmt.Sprintf("Side(%d)", uint8(s))
 }
 
-var (
-	ErrInvalidConfig    = errors.New("orderbook: invalid config")
-	ErrDuplicateOrder   = errors.New("orderbook: order ID already active")
-	ErrUnknownOrder     = errors.New("orderbook: order does not exist")
-	ErrInvalidSide      = errors.New("orderbook: invalid side")
-	ErrInvalidQuantity  = errors.New("orderbook: quantity must be positive")
-	ErrPriceOutOfBounds = errors.New("orderbook: price outside venue bounds")
-	ErrPriceNotOnTick   = errors.New("orderbook: price not a multiple of the tick size")
-	ErrQuantityOverflow = errors.New("orderbook: price level quantity would exceed MaxQty")
+// TimeInForce controls what happens to the part of an order that does not
+// trade on arrival.
+type TimeInForce uint8
+
+const (
+	// GTC rests any unfilled remainder until it is filled or cancelled.
+	GTC TimeInForce = iota
+	// IOC trades what it can immediately and cancels the remainder.
+	IOC
+	// FOK trades its full quantity immediately or does nothing at all.
+	FOK
+	// PostOnly rests without trading; it is rejected with ErrWouldCross if
+	// it would trade on arrival.
+	PostOnly
 )
 
-// Config holds venue price rules. Prices must lie in [MinPrice, MaxPrice] and
-// be multiples of TickSize.
+func (t TimeInForce) valid() bool { return t <= PostOnly }
+
+func (t TimeInForce) String() string {
+	switch t {
+	case GTC:
+		return "GTC"
+	case IOC:
+		return "IOC"
+	case FOK:
+		return "FOK"
+	case PostOnly:
+		return "PostOnly"
+	}
+	return fmt.Sprintf("TimeInForce(%d)", uint8(t))
+}
+
+// SelfTradePrevention decides what happens when an incoming order would
+// trade against a resting order with the same nonzero owner.
+type SelfTradePrevention uint8
+
+const (
+	// STPNone allows self-trades.
+	STPNone SelfTradePrevention = iota
+	// STPCancelResting cancels the resting order and keeps matching.
+	STPCancelResting
+	// STPCancelIncoming stops matching and cancels the incoming order's
+	// remainder.
+	STPCancelIncoming
+	// STPCancelBoth cancels the resting order and the incoming remainder.
+	STPCancelBoth
+)
+
+func (m SelfTradePrevention) valid() bool { return m <= STPCancelBoth }
+
+var (
+	ErrInvalidConfig      = errors.New("orderbook: invalid config")
+	ErrDuplicateOrder     = errors.New("orderbook: order ID already active")
+	ErrUnknownOrder       = errors.New("orderbook: order does not exist")
+	ErrInvalidSide        = errors.New("orderbook: invalid side")
+	ErrInvalidQuantity    = errors.New("orderbook: quantity must be positive")
+	ErrInvalidTimeInForce = errors.New("orderbook: invalid time in force")
+	ErrPriceOutOfBounds   = errors.New("orderbook: price outside venue bounds")
+	ErrPriceNotOnTick     = errors.New("orderbook: price not a multiple of the tick size")
+	ErrWouldCross         = errors.New("orderbook: post-only order would trade")
+	ErrQuantityOverflow   = errors.New("orderbook: price level quantity would exceed MaxQty")
+)
+
+// Config holds venue rules. Prices must lie in [MinPrice, MaxPrice] and be
+// multiples of TickSize. SelfTrade applies to every order with a nonzero
+// owner; its zero value, STPNone, allows self-trades.
 type Config struct {
-	MinPrice Price
-	MaxPrice Price
-	TickSize Price
+	MinPrice  Price
+	MaxPrice  Price
+	TickSize  Price
+	SelfTrade SelfTradePrevention
+}
+
+// Request is an order submission.
+type Request struct {
+	ID    OrderID
+	Owner OwnerID
+	Side  Side
+	Price Price
+	Qty   Qty
+	TIF   TimeInForce
 }
 
 // Order is an immutable snapshot of a resting order. Qty is the remaining
 // open quantity.
 type Order struct {
 	ID    OrderID
+	Owner OwnerID
 	Side  Side
 	Price Price
 	Qty   Qty
+	TIF   TimeInForce
 }
 
 // Trade is one fill between an incoming (taker) order and a resting (maker)
-// order, at the maker's price.
+// order, at the maker's price. MakerRemaining is the maker's open quantity
+// after this fill; zero means the maker order is complete.
 type Trade struct {
-	TakerID   OrderID
-	MakerID   OrderID
-	TakerSide Side
-	Price     Price
-	Qty       Qty
+	TakerID        OrderID
+	MakerID        OrderID
+	TakerOwner     OwnerID
+	MakerOwner     OwnerID
+	TakerSide      Side
+	Price          Price
+	Qty            Qty
+	MakerRemaining Qty
+}
+
+// Result reports everything a command did.
+type Result struct {
+	// Trades in execution order.
+	Trades []Trade
+	// Rested is the quantity left resting in the book under the order's ID;
+	// zero if nothing rests.
+	Rested Qty
+	// Cancelled is the incoming quantity that neither traded nor rested:
+	// an IOC remainder, a killed FOK, or self-trade prevention.
+	Cancelled Qty
+	// CancelledMakers are resting orders removed by self-trade prevention,
+	// as they were just before removal.
+	CancelledMakers []Order
 }
 
 // Level is an aggregated price level.
@@ -109,9 +198,15 @@ type Level struct {
 
 type order struct {
 	id    OrderID
+	owner OwnerID
 	side  Side
 	price Price
 	qty   Qty
+	tif   TimeInForce
+}
+
+func (o *order) snapshot() Order {
+	return Order{ID: o.id, Owner: o.owner, Side: o.side, Price: o.price, Qty: o.qty, TIF: o.tif}
 }
 
 type level struct {
@@ -177,6 +272,76 @@ func (sb *sideBook) best() *level {
 	return sb.heap.levels[0]
 }
 
+// walk visits levels best price first until fn returns false, without
+// modifying the heap. A binary heap's children are never better than their
+// parent, so a small frontier of candidate positions yields levels in order:
+// visiting k levels costs O(k log k) regardless of the side's size. fn must
+// not modify the book.
+func (sb *sideBook) walk(fn func(*level) bool) {
+	h := &sb.heap
+	if len(h.levels) == 0 {
+		return
+	}
+	var buf [32]int
+	fr := frontier{h: h, idx: append(buf[:0], 0)}
+	for len(fr.idx) > 0 {
+		i := fr.pop()
+		if !fn(h.levels[i]) {
+			return
+		}
+		if c := 2*i + 1; c < len(h.levels) {
+			fr.push(c)
+		}
+		if c := 2*i + 2; c < len(h.levels) {
+			fr.push(c)
+		}
+	}
+}
+
+// frontier is a binary heap of positions in a levelHeap, ordered by the
+// levels' priority. It is hand-rolled to avoid boxing ints through
+// container/heap.
+type frontier struct {
+	h   *levelHeap
+	idx []int
+}
+
+func (f *frontier) less(a, b int) bool { return f.h.Less(f.idx[a], f.idx[b]) }
+
+func (f *frontier) push(i int) {
+	f.idx = append(f.idx, i)
+	for c := len(f.idx) - 1; c > 0; {
+		p := (c - 1) / 2
+		if !f.less(c, p) {
+			break
+		}
+		f.idx[c], f.idx[p] = f.idx[p], f.idx[c]
+		c = p
+	}
+}
+
+func (f *frontier) pop() int {
+	top := f.idx[0]
+	n := len(f.idx) - 1
+	f.idx[0] = f.idx[n]
+	f.idx = f.idx[:n]
+	for p := 0; ; {
+		c := 2*p + 1
+		if c >= n {
+			break
+		}
+		if c+1 < n && f.less(c+1, c) {
+			c++
+		}
+		if !f.less(c, p) {
+			break
+		}
+		f.idx[c], f.idx[p] = f.idx[p], f.idx[c]
+		p = c
+	}
+	return top
+}
+
 // add appends o to the back of its price level, creating the level if needed.
 func (sb *sideBook) add(o *order) *list.Element {
 	lv, ok := sb.levels[o.price]
@@ -223,6 +388,9 @@ func New(cfg Config) (*OrderBook, error) {
 	}
 	if cfg.MinPrice%cfg.TickSize != 0 || cfg.MaxPrice%cfg.TickSize != 0 {
 		return nil, fmt.Errorf("%w: price bounds must be multiples of the tick size", ErrInvalidConfig)
+	}
+	if !cfg.SelfTrade.valid() {
+		return nil, fmt.Errorf("%w: self-trade prevention mode %d", ErrInvalidConfig, cfg.SelfTrade)
 	}
 	return &OrderBook{
 		cfg:    cfg,
@@ -279,8 +447,8 @@ func (ob *OrderBook) wouldCross(side Side, price Price) bool {
 // crosses on arrival can only rest at a price where its own side has no
 // level, since the book is never crossed (every resting bid is below the
 // best ask, which a crossing bid's limit is at or above), and a new level's
-// total is at most one order's quantity. So the check is exact: it rejects
-// nothing that would fit.
+// total is at most one order's quantity. This holds under every self-trade
+// mode. So the check is exact: it rejects nothing that would fit.
 func (ob *OrderBook) checkCapacity(side Side, price Price, qty, replaced Qty) error {
 	if ob.wouldCross(side, price) {
 		return nil
@@ -295,11 +463,43 @@ func (ob *OrderBook) checkCapacity(side Side, price Price, qty, replaced Qty) er
 	return nil
 }
 
-// match executes an incoming order against the opposite side and returns the
-// trades and the unfilled remainder. Inputs must already be validated; match
-// cannot fail.
-func (ob *OrderBook) match(id OrderID, side Side, price Price, qty Qty) ([]Trade, Qty) {
-	var trades []Trade
+func (ob *OrderBook) selfTrade(taker, maker OwnerID) bool {
+	return ob.cfg.SelfTrade != STPNone && taker != 0 && taker == maker
+}
+
+// fillable reports whether an incoming order could trade its full quantity
+// now. It mirrors match exactly, including self-trade prevention, but does
+// not modify the book.
+func (ob *OrderBook) fillable(owner OwnerID, side Side, price Price, qty Qty) bool {
+	var avail Qty
+	blocked := false
+	ob.book(side.opposite()).walk(func(lv *level) bool {
+		if !crosses(side, price, lv.price) {
+			return false
+		}
+		for e := lv.orders.Front(); e != nil; e = e.Next() {
+			m := e.Value.(*order)
+			if ob.selfTrade(owner, m.owner) {
+				if ob.cfg.SelfTrade == STPCancelResting {
+					continue
+				}
+				blocked = true
+				return false
+			}
+			avail += m.qty
+			if avail >= qty {
+				return false
+			}
+		}
+		return true
+	})
+	return !blocked && avail >= qty
+}
+
+// match executes an incoming order against the opposite side. Inputs must
+// already be validated; match cannot fail. It returns the unfilled remainder
+// and whether self-trade prevention cancelled it.
+func (ob *OrderBook) match(res *Result, id OrderID, owner OwnerID, side Side, price Price, qty Qty) (rem Qty, stopped bool) {
 	opp := ob.book(side.opposite())
 	for qty > 0 {
 		lv := opp.best()
@@ -309,6 +509,18 @@ func (ob *OrderBook) match(id OrderID, side Side, price Price, qty Qty) ([]Trade
 		for qty > 0 && lv.orders.Len() > 0 {
 			e := lv.orders.Front()
 			m := e.Value.(*order)
+			if ob.selfTrade(owner, m.owner) {
+				mode := ob.cfg.SelfTrade
+				if mode == STPCancelResting || mode == STPCancelBoth {
+					res.CancelledMakers = append(res.CancelledMakers, m.snapshot())
+					delete(ob.orders, m.id)
+					opp.remove(e)
+				}
+				if mode == STPCancelIncoming || mode == STPCancelBoth {
+					return qty, true
+				}
+				continue
+			}
 			fill := m.qty
 			if qty < fill {
 				fill = qty
@@ -316,50 +528,84 @@ func (ob *OrderBook) match(id OrderID, side Side, price Price, qty Qty) ([]Trade
 			m.qty -= fill
 			lv.qty -= fill
 			qty -= fill
-			trades = append(trades, Trade{TakerID: id, MakerID: m.id, TakerSide: side, Price: lv.price, Qty: fill})
+			res.Trades = append(res.Trades, Trade{
+				TakerID: id, MakerID: m.id, TakerOwner: owner, MakerOwner: m.owner,
+				TakerSide: side, Price: lv.price, Qty: fill, MakerRemaining: m.qty,
+			})
 			if m.qty == 0 {
 				delete(ob.orders, m.id)
 				opp.remove(e) // deletes lv from the heap when it empties
 			}
 		}
 	}
-	return trades, qty
+	return qty, false
 }
 
-func (ob *OrderBook) rest(o *order) {
-	ob.orders[o.id] = ob.book(o.side).add(o)
+// execute runs a validated incoming order through matching and applies its
+// time in force to the remainder.
+func (ob *OrderBook) execute(o order) Result {
+	var res Result
+	if o.tif == FOK && !ob.fillable(o.owner, o.side, o.price, o.qty) {
+		res.Cancelled = o.qty
+		return res
+	}
+	rem, stopped := ob.match(&res, o.id, o.owner, o.side, o.price, o.qty)
+	switch {
+	case rem == 0:
+	case stopped || o.tif == IOC || o.tif == FOK:
+		res.Cancelled = rem
+	default:
+		o.qty = rem
+		ob.orders[o.id] = ob.book(o.side).add(&o)
+		res.Rested = rem
+	}
+	return res
 }
 
-// Insert submits a good-till-cancelled limit order. It matches against the
-// opposite side first; any remainder rests at the back of its price level.
+// Submit validates and executes an order request.
+//
+// GTC and PostOnly remainders rest at the back of their price level. A
+// PostOnly order that would trade is rejected with ErrWouldCross. An IOC
+// remainder and a FOK order that cannot fill completely are reported as
+// Cancelled; they are not errors.
+func (ob *OrderBook) Submit(r Request) (Result, error) {
+	if !r.Side.valid() {
+		return Result{}, fmt.Errorf("%w: %d", ErrInvalidSide, r.Side)
+	}
+	if !r.TIF.valid() {
+		return Result{}, fmt.Errorf("%w: %d", ErrInvalidTimeInForce, r.TIF)
+	}
+	if err := ob.checkPrice(r.Price); err != nil {
+		return Result{}, err
+	}
+	if err := checkQty(r.Qty); err != nil {
+		return Result{}, err
+	}
+	if _, ok := ob.orders[r.ID]; ok {
+		return Result{}, fmt.Errorf("%w: %d", ErrDuplicateOrder, r.ID)
+	}
+	if r.TIF == PostOnly && ob.wouldCross(r.Side, r.Price) {
+		return Result{}, fmt.Errorf("%w: %v at %d", ErrWouldCross, r.Side, r.Price)
+	}
+	if r.TIF == GTC || r.TIF == PostOnly { // IOC and FOK never rest
+		if err := ob.checkCapacity(r.Side, r.Price, r.Qty, 0); err != nil {
+			return Result{}, err
+		}
+	}
+	return ob.execute(order{id: r.ID, owner: r.Owner, side: r.Side, price: r.Price, qty: r.Qty, tif: r.TIF}), nil
+}
+
+// Insert submits a GTC limit order with no owner and returns its trades.
 func (ob *OrderBook) Insert(id OrderID, side Side, price Price, qty Qty) ([]Trade, error) {
-	if !side.valid() {
-		return nil, fmt.Errorf("%w: %d", ErrInvalidSide, side)
-	}
-	if err := ob.checkPrice(price); err != nil {
-		return nil, err
-	}
-	if err := checkQty(qty); err != nil {
-		return nil, err
-	}
-	if _, ok := ob.orders[id]; ok {
-		return nil, fmt.Errorf("%w: %d", ErrDuplicateOrder, id)
-	}
-	if err := ob.checkCapacity(side, price, qty, 0); err != nil {
-		return nil, err
-	}
-
-	trades, rem := ob.match(id, side, price, qty)
-	if rem > 0 {
-		ob.rest(&order{id: id, side: side, price: price, qty: rem})
-	}
-	return trades, nil
+	res, err := ob.Submit(Request{ID: id, Side: side, Price: price, Qty: qty})
+	return res.Trades, err
 }
 
 // Amend changes a resting order's price and/or remaining quantity. qty is the
-// new open quantity, not a delta; to remove an order use Cancel.
+// new open quantity, not a delta; to remove an order use Cancel. The order
+// keeps its owner and time in force.
 //
-// Insert and Amend reject with ErrQuantityOverflow, before any change, a
+// Submit and Amend reject with ErrQuantityOverflow, before any change, a
 // command whose remainder would push its price level's total past MaxQty.
 //
 // Priority rules:
@@ -368,48 +614,49 @@ func (ob *OrderBook) Insert(id OrderID, side Side, price Price, qty Qty) ([]Trad
 //   - same price, higher quantity: moved to the back of its level;
 //   - new price: removed and re-submitted as an incoming order with the same
 //     ID, so it may trade; any remainder rests at the back of the new level.
-func (ob *OrderBook) Amend(id OrderID, price Price, qty Qty) ([]Trade, error) {
+//     A PostOnly order whose new price would trade is rejected with
+//     ErrWouldCross and left unchanged.
+func (ob *OrderBook) Amend(id OrderID, price Price, qty Qty) (Result, error) {
 	e, ok := ob.orders[id]
 	if !ok {
-		return nil, fmt.Errorf("%w: %d", ErrUnknownOrder, id)
+		return Result{}, fmt.Errorf("%w: %d", ErrUnknownOrder, id)
 	}
 	if err := ob.checkPrice(price); err != nil {
-		return nil, err
+		return Result{}, err
 	}
 	if err := checkQty(qty); err != nil {
-		return nil, err
+		return Result{}, err
 	}
 
 	o := e.Value.(*order)
 	sb := ob.book(o.side)
 	switch {
 	case price == o.price && qty == o.qty:
-		return nil, nil
+		return Result{Rested: qty}, nil
 	case price == o.price && qty < o.qty:
 		sb.levels[o.price].qty -= o.qty - qty
 		o.qty = qty
-		return nil, nil
+		return Result{Rested: qty}, nil
 	case price == o.price:
 		// A resting price cannot cross, so no matching is needed.
 		if err := ob.checkCapacity(o.side, price, qty, o.qty); err != nil {
-			return nil, err
+			return Result{}, err
 		}
 		sb.remove(e)
 		o.qty = qty
 		ob.orders[id] = sb.add(o)
-		return nil, nil
+		return Result{Rested: qty}, nil
 	}
 
+	if o.tif == PostOnly && ob.wouldCross(o.side, price) {
+		return Result{}, fmt.Errorf("%w: %v at %d", ErrWouldCross, o.side, price)
+	}
 	if err := ob.checkCapacity(o.side, price, qty, 0); err != nil {
-		return nil, err
+		return Result{}, err
 	}
 	sb.remove(e)
 	delete(ob.orders, id)
-	trades, rem := ob.match(id, o.side, price, qty)
-	if rem > 0 {
-		ob.rest(&order{id: id, side: o.side, price: price, qty: rem})
-	}
-	return trades, nil
+	return ob.execute(order{id: id, owner: o.owner, side: o.side, price: price, qty: qty, tif: o.tif}), nil
 }
 
 // Cancel removes a resting order.
@@ -432,12 +679,14 @@ func (ob *OrderBook) Get(id OrderID) (Order, bool) {
 	if !ok {
 		return Order{}, false
 	}
-	o := e.Value.(*order)
-	return Order{ID: o.id, Side: o.side, Price: o.price, Qty: o.qty}, true
+	return e.Value.(*order).snapshot(), true
 }
 
 // Len returns the number of resting orders on both sides.
 func (ob *OrderBook) Len() int { return len(ob.orders) }
+
+// Levels returns the number of price levels on one side.
+func (ob *OrderBook) Levels(s Side) int { return len(ob.book(s).heap.levels) }
 
 func levelOf(lv *level) Level {
 	return Level{Price: lv.price, Qty: lv.qty, Orders: lv.orders.Len()}
@@ -458,22 +707,18 @@ func (ob *OrderBook) bestOf(s Side) (Level, bool) {
 }
 
 // Depth returns up to n levels of one side, best price first. n <= 0 returns
-// every level. It costs O(L log L) for L levels on that side.
+// every level. Returning k levels costs O(k log k).
 func (ob *OrderBook) Depth(s Side, n int) []Level {
 	sb := ob.book(s)
-	out := make([]Level, 0, len(sb.heap.levels))
-	for _, lv := range sb.heap.levels {
+	size := len(sb.heap.levels)
+	if n > 0 && n < size {
+		size = n
+	}
+	out := make([]Level, 0, size)
+	sb.walk(func(lv *level) bool {
 		out = append(out, levelOf(lv))
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if s == BID {
-			return out[i].Price > out[j].Price
-		}
-		return out[i].Price < out[j].Price
+		return len(out) < size
 	})
-	if n > 0 && n < len(out) {
-		out = out[:n]
-	}
 	return out
 }
 
@@ -481,13 +726,12 @@ func (ob *OrderBook) Depth(s Side, n int) []Level {
 // price first, then time.
 func (ob *OrderBook) Orders(s Side) []Order {
 	var out []Order
-	sb := ob.book(s)
-	for _, l := range ob.Depth(s, 0) {
-		for e := sb.levels[l.Price].orders.Front(); e != nil; e = e.Next() {
-			o := e.Value.(*order)
-			out = append(out, Order{ID: o.id, Side: o.side, Price: o.price, Qty: o.qty})
+	ob.book(s).walk(func(lv *level) bool {
+		for e := lv.orders.Front(); e != nil; e = e.Next() {
+			out = append(out, e.Value.(*order).snapshot())
 		}
-	}
+		return true
+	})
 	return out
 }
 
@@ -529,6 +773,9 @@ func (ob *OrderBook) CheckInvariants() error {
 				}
 				if o.side != s || o.price != lv.price {
 					return fmt.Errorf("order %d (%v @ %d) filed under %v @ %d", o.id, o.side, o.price, s, lv.price)
+				}
+				if o.tif != GTC && o.tif != PostOnly {
+					return fmt.Errorf("order %d rests with time in force %v", o.id, o.tif)
 				}
 				if o.qty > MaxQty-total {
 					return fmt.Errorf("%v: level %d total exceeds MaxQty", s, lv.price)

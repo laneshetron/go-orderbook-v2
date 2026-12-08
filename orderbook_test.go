@@ -1,16 +1,6 @@
 // Copyright 2024 Lane A. Shetron
-//
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//	https://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// SPDX-License-Identifier: MIT
+
 package orderbook
 
 import (
@@ -167,7 +157,7 @@ func TestTimePriorityAndPartialFill(t *testing.T) {
 	tr := mustInsert(t, ob, 3, BID, 100, 5)
 	want := []Trade{
 		{TakerID: 3, MakerID: 1, TakerSide: BID, Price: 100, Qty: 3},
-		{TakerID: 3, MakerID: 2, TakerSide: BID, Price: 100, Qty: 2},
+		{TakerID: 3, MakerID: 2, TakerSide: BID, Price: 100, Qty: 2, MakerRemaining: 2},
 	}
 	if !reflect.DeepEqual(tr, want) {
 		t.Fatalf("trades %v, want %v", tr, want)
@@ -282,7 +272,7 @@ func TestAmendSemantics(t *testing.T) {
 			t.Fatal(err)
 		}
 		check(t, ob)
-		return tr
+		return tr.Trades
 	}
 
 	t.Run("no-op keeps priority", func(t *testing.T) {
@@ -494,13 +484,19 @@ func TestLevelQuantityOverflow(t *testing.T) {
 			t.Fatal(err)
 		}
 		check(t, ob)
-		expectOverflow(t, ob, func() ([]Trade, error) { return ob.Amend(2, 50, 11) })
+		expectOverflow(t, ob, func() ([]Trade, error) {
+			r, err := ob.Amend(2, 50, 11)
+			return r.Trades, err
+		})
 	})
 	t.Run("price-change amend", func(t *testing.T) {
 		ob := newBook(t)
 		mustInsert(t, ob, 1, BID, 50, MaxQty)
 		mustInsert(t, ob, 2, BID, 49, 3)
-		expectOverflow(t, ob, func() ([]Trade, error) { return ob.Amend(2, 50, 1) })
+		expectOverflow(t, ob, func() ([]Trade, error) {
+			r, err := ob.Amend(2, 50, 1)
+			return r.Trades, err
+		})
 		if o, _ := ob.Get(2); o.Price != 49 || o.Qty != 3 {
 			t.Fatalf("order 2 changed: %+v", o)
 		}
@@ -511,8 +507,8 @@ func TestLevelQuantityOverflow(t *testing.T) {
 		mustInsert(t, ob, 2, BID, 50, MaxQty)
 		mustInsert(t, ob, 3, BID, 49, MaxQty)
 		// Crosses the ask, so it can only rest at 52, where no bid level exists.
-		tr, err := ob.Amend(3, 52, MaxQty)
-		if err != nil || len(tr) != 1 {
+		res, err := ob.Amend(3, 52, MaxQty)
+		if tr := res.Trades; err != nil || len(tr) != 1 {
 			t.Fatalf("trades %v, err %v", tr, err)
 		}
 		check(t, ob)
